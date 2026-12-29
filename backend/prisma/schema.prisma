@@ -1,0 +1,451 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum RoleName {
+  ADMIN
+  DILG_PERSONNEL
+  REVIEWER
+  VIEWER
+}
+
+enum LguType {
+  MUNICIPALITY
+  COMPONENT_CITY
+  PROVINCE
+  BARANGAY
+}
+
+enum LguStatus {
+  ACTIVE
+  INACTIVE
+}
+
+enum ProcessingStatus {
+  PENDING
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+enum ReviewStatus {
+  FOR_REVIEW
+  NEEDS_REVISION
+  REVIEWED
+  ACCEPTED
+  ARCHIVED
+}
+
+enum VerificationStatus {
+  SUGGESTED
+  VERIFIED
+  CORRECTED
+  REJECTED
+}
+
+enum SubmissionStatus {
+  NOT_SUBMITTED
+  SUBMITTED
+  PROCESSING
+  FOR_REVIEW
+  NEEDS_REVISION
+  REVIEWED
+  ACCEPTED
+  ARCHIVED
+}
+
+enum RequirementFrequency {
+  ONE_TIME
+  MONTHLY
+  QUARTERLY
+  SEMI_ANNUAL
+  ANNUAL
+}
+
+enum NotificationType {
+  DOCUMENT_UPLOADED
+  AI_COMPLETED
+  AI_FAILED
+  DOCUMENT_NEEDS_REVIEW
+  DEADLINE_APPROACHING
+  STATUS_CHANGED
+  REVIEWER_REMARK
+  SYSTEM
+}
+
+model Role {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        RoleName @unique
+  displayName String   @map("display_name")
+  description String?
+  permissions Json     @default("{}")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  users User[]
+
+  @@map("roles")
+}
+
+model User {
+  id            String    @id @default(uuid()) @db.Uuid
+  email         String    @unique
+  username      String    @unique
+  fullName      String    @map("full_name")
+  positionTitle String?   @map("position_title")
+  passwordHash  String    @map("password_hash")
+  roleId        String    @db.Uuid @map("role_id")
+  role          Role      @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  isActive      Boolean   @default(true) @map("is_active")
+  isDemo        Boolean   @default(false) @map("is_demo")
+  tokenVersion  Int       @default(1) @map("token_version")
+  lastLoginAt   DateTime? @map("last_login_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  uploadedDocuments   Document[]        @relation("UploadedDocuments")
+  documentVersions    DocumentVersion[]
+  aiProcessingJobs    AiProcessingJob[]
+  verifiedAnalyses    AiAnalysis[]      @relation("VerifiedAnalyses")
+  createdRequirements Requirement[]
+  recordedSubmissions Submission[]      @relation("RecordedSubmissions")
+  updatedSubmissions  Submission[]      @relation("UpdatedSubmissions")
+  reviews             Review[]
+  notifications       Notification[]
+  auditLogs           AuditLog[]
+
+  @@index([roleId])
+  @@index([isActive])
+  @@map("users")
+}
+
+model Lgu {
+  id           String    @id @default(uuid()) @db.Uuid
+  lguCode      String    @unique @map("lgu_code")
+  name         String
+  lguType      LguType   @default(MUNICIPALITY) @map("lgu_type")
+  municipality String
+  province     String    @default("Iloilo")
+  focalPerson  String?   @map("focal_person")
+  contactEmail String?   @map("contact_email")
+  contactPhone String?   @map("contact_phone")
+  status       LguStatus @default(ACTIVE)
+  isDemo       Boolean   @default(false) @map("is_demo")
+  deletedAt    DateTime? @map("deleted_at")
+  createdAt    DateTime  @default(now()) @map("created_at")
+  updatedAt    DateTime  @updatedAt @map("updated_at")
+
+  documents       Document[]
+  lguRequirements LguRequirement[]
+
+  @@index([municipality])
+  @@index([status])
+  @@index([isDemo])
+  @@index([deletedAt])
+  @@map("lgus")
+}
+
+model DocumentCategory {
+  id                     String   @id @default(uuid()) @db.Uuid
+  code                   String   @unique
+  name                   String   @unique
+  description            String?
+  classificationKeywords String[] @default([]) @map("classification_keywords")
+  isActive               Boolean  @default(true) @map("is_active")
+  sortOrder              Int      @default(0) @map("sort_order")
+  createdAt              DateTime @default(now()) @map("created_at")
+  updatedAt              DateTime @updatedAt @map("updated_at")
+
+  documents         Document[]
+  predictedAnalyses AiAnalysis[]  @relation("PredictedCategory")
+  verifiedAnalyses  AiAnalysis[]  @relation("VerifiedCategory")
+  requirements      Requirement[]
+
+  @@index([isActive])
+  @@map("document_categories")
+}
+
+model Document {
+  id                 String           @id @default(uuid()) @db.Uuid
+  trackingNumber     String           @unique @map("tracking_number")
+  title              String
+  description        String?
+  lguId              String           @db.Uuid @map("lgu_id")
+  lgu                Lgu              @relation(fields: [lguId], references: [id], onDelete: Restrict)
+  categoryId         String?          @db.Uuid @map("category_id")
+  category           DocumentCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  reportingPeriod    String?          @map("reporting_period")
+  documentDate       DateTime?        @map("document_date")
+  submittedAt        DateTime         @default(now()) @map("submitted_at")
+  uploadedById       String           @db.Uuid @map("uploaded_by_id")
+  uploadedBy         User             @relation("UploadedDocuments", fields: [uploadedById], references: [id], onDelete: Restrict)
+  originalFileName   String           @map("original_file_name")
+  storedFileName     String           @map("stored_file_name")
+  storagePath        String           @map("storage_path")
+  mimeType           String           @map("mime_type")
+  fileExtension      String           @map("file_extension")
+  fileSizeBytes      Int              @map("file_size_bytes")
+  fileChecksumSha256 String           @map("file_checksum_sha256")
+  processingStatus   ProcessingStatus @default(PENDING) @map("processing_status")
+  reviewStatus       ReviewStatus     @default(FOR_REVIEW) @map("review_status")
+  currentVersion     Int              @default(1) @map("current_version")
+  referenceNumber    String?          @map("reference_number")
+  programName        String?          @map("program_name")
+  isDemo             Boolean          @default(false) @map("is_demo")
+  isArchived         Boolean          @default(false) @map("is_archived")
+  deletedAt          DateTime?        @map("deleted_at")
+  createdAt          DateTime         @default(now()) @map("created_at")
+  updatedAt          DateTime         @updatedAt @map("updated_at")
+
+  versions         DocumentVersion[]
+  aiProcessingJobs AiProcessingJob[]
+  aiAnalyses       AiAnalysis[]
+  submissions      Submission[]
+  reviews          Review[]
+
+  @@index([lguId])
+  @@index([categoryId])
+  @@index([uploadedById])
+  @@index([processingStatus])
+  @@index([reviewStatus])
+  @@index([submittedAt])
+  @@index([isDemo])
+  @@index([deletedAt])
+  @@map("documents")
+}
+
+model DocumentVersion {
+  id                 String   @id @default(uuid()) @db.Uuid
+  documentId         String   @db.Uuid @map("document_id")
+  document           Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  versionNumber      Int      @map("version_number")
+  title              String
+  categoryId         String?  @db.Uuid @map("category_id")
+  reportingPeriod    String?  @map("reporting_period")
+  originalFileName   String   @map("original_file_name")
+  storagePath        String   @map("storage_path")
+  mimeType           String   @map("mime_type")
+  fileSizeBytes      Int      @map("file_size_bytes")
+  fileChecksumSha256 String   @map("file_checksum_sha256")
+  changeSummary      String   @map("change_summary")
+  changedById        String   @db.Uuid @map("changed_by_id")
+  changedBy          User     @relation(fields: [changedById], references: [id], onDelete: Restrict)
+  createdAt          DateTime @default(now()) @map("created_at")
+
+  @@unique([documentId, versionNumber])
+  @@index([documentId])
+  @@map("document_versions")
+}
+
+model AiProcessingJob {
+  id            String           @id @default(uuid()) @db.Uuid
+  documentId    String           @db.Uuid @map("document_id")
+  document      Document         @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  requestedById String           @db.Uuid @map("requested_by_id")
+  requestedBy   User             @relation(fields: [requestedById], references: [id], onDelete: Restrict)
+  attemptNumber Int              @default(1) @map("attempt_number")
+  status        ProcessingStatus @default(QUEUED)
+  ocrStatus     String?          @map("ocr_status")
+  startedAt     DateTime?        @map("started_at")
+  completedAt   DateTime?        @map("completed_at")
+  durationMs    Int?             @map("duration_ms")
+  errorMessage  String?          @map("error_message")
+  retryOfJobId  String?          @db.Uuid @map("retry_of_job_id")
+  createdAt     DateTime         @default(now()) @map("created_at")
+  updatedAt     DateTime         @updatedAt @map("updated_at")
+
+  aiAnalysis AiAnalysis?
+
+  @@index([documentId])
+  @@index([status])
+  @@index([createdAt])
+  @@map("ai_processing_jobs")
+}
+
+model AiAnalysis {
+  id                        String             @id @default(uuid()) @db.Uuid
+  documentId                String             @db.Uuid @map("document_id")
+  document                  Document           @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  jobId                     String?            @unique @db.Uuid @map("job_id")
+  job                       AiProcessingJob?   @relation(fields: [jobId], references: [id], onDelete: SetNull)
+  versionNumber             Int                @default(1) @map("version_number")
+  extractedText             String?            @map("extracted_text") @db.Text
+  extractionMethod          String?            @map("extraction_method")
+  pageCount                 Int?               @map("page_count")
+  ocrConfidence             Float?             @map("ocr_confidence")
+  predictedCategoryId       String?            @db.Uuid @map("predicted_category_id")
+  predictedCategory         DocumentCategory?  @relation("PredictedCategory", fields: [predictedCategoryId], references: [id], onDelete: SetNull)
+  predictedCategoryLabel    String?            @map("predicted_category_label")
+  confidenceScore           Float?             @map("confidence_score")
+  isLowConfidence           Boolean            @default(false) @map("is_low_confidence")
+  supportingEvidence        Json?              @map("supporting_evidence")
+  summaryText               String?            @map("summary_text") @db.Text
+  structuredSummaryJson     Json?              @map("structured_summary_json")
+  extractedMetadataJson     Json?              @map("extracted_metadata_json")
+  modelIdentifier           String             @map("model_identifier")
+  modelVersion              String             @map("model_version")
+  processingDurationMs      Int?               @map("processing_duration_ms")
+  verificationStatus        VerificationStatus @default(SUGGESTED) @map("verification_status")
+  verifiedCategoryId        String?            @db.Uuid @map("verified_category_id")
+  verifiedCategory          DocumentCategory?  @relation("VerifiedCategory", fields: [verifiedCategoryId], references: [id], onDelete: SetNull)
+  verificationNotes         String?            @map("verification_notes")
+  verifiedById              String?            @db.Uuid @map("verified_by_id")
+  verifiedBy                User?              @relation("VerifiedAnalyses", fields: [verifiedById], references: [id], onDelete: SetNull)
+  verifiedAt                DateTime?          @map("verified_at")
+  requiresHumanVerification Boolean            @default(true) @map("requires_human_verification")
+  createdAt                 DateTime           @default(now()) @map("created_at")
+  updatedAt                 DateTime           @updatedAt @map("updated_at")
+
+  reviews Review[]
+
+  @@index([documentId])
+  @@index([verificationStatus])
+  @@index([createdAt])
+  @@map("ai_analyses")
+}
+
+model Requirement {
+  id              String               @id @default(uuid()) @db.Uuid
+  code            String               @unique
+  title           String
+  description     String?
+  categoryId      String?              @db.Uuid @map("category_id")
+  category        DocumentCategory?    @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  frequency       RequirementFrequency @default(QUARTERLY)
+  reportingPeriod String?              @map("reporting_period")
+  dueDate         DateTime             @map("due_date")
+  isActive        Boolean              @default(true) @map("is_active")
+  isDemo          Boolean              @default(false) @map("is_demo")
+  createdById     String               @db.Uuid @map("created_by_id")
+  createdBy       User                 @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  deletedAt       DateTime?            @map("deleted_at")
+  createdAt       DateTime             @default(now()) @map("created_at")
+  updatedAt       DateTime             @updatedAt @map("updated_at")
+
+  lguRequirements LguRequirement[]
+
+  @@index([dueDate])
+  @@index([isActive])
+  @@index([deletedAt])
+  @@map("requirements")
+}
+
+model LguRequirement {
+  id            String           @id @default(uuid()) @db.Uuid
+  requirementId String           @db.Uuid @map("requirement_id")
+  requirement   Requirement      @relation(fields: [requirementId], references: [id], onDelete: Cascade)
+  lguId         String           @db.Uuid @map("lgu_id")
+  lgu           Lgu              @relation(fields: [lguId], references: [id], onDelete: Cascade)
+  customDueDate DateTime?        @map("custom_due_date")
+  currentStatus SubmissionStatus @default(NOT_SUBMITTED) @map("current_status")
+  notes         String?
+  createdAt     DateTime         @default(now()) @map("created_at")
+  updatedAt     DateTime         @updatedAt @map("updated_at")
+
+  submissions Submission[]
+
+  @@unique([requirementId, lguId])
+  @@index([lguId])
+  @@index([currentStatus])
+  @@map("lgu_requirements")
+}
+
+model Submission {
+  id               String           @id @default(uuid()) @db.Uuid
+  lguRequirementId String           @db.Uuid @map("lgu_requirement_id")
+  lguRequirement   LguRequirement   @relation(fields: [lguRequirementId], references: [id], onDelete: Cascade)
+  documentId       String?          @db.Uuid @map("document_id")
+  document         Document?        @relation(fields: [documentId], references: [id], onDelete: SetNull)
+  submittedById    String           @db.Uuid @map("submitted_by_id")
+  submittedBy      User             @relation("RecordedSubmissions", fields: [submittedById], references: [id], onDelete: Restrict)
+  status           SubmissionStatus @default(SUBMITTED)
+  submittedAt      DateTime         @default(now()) @map("submitted_at")
+  remarks          String?
+  updatedById      String?          @db.Uuid @map("updated_by_id")
+  updatedBy        User?            @relation("UpdatedSubmissions", fields: [updatedById], references: [id], onDelete: SetNull)
+  createdAt        DateTime         @default(now()) @map("created_at")
+  updatedAt        DateTime         @updatedAt @map("updated_at")
+
+  @@index([lguRequirementId])
+  @@index([documentId])
+  @@index([status])
+  @@index([submittedAt])
+  @@map("submissions")
+}
+
+model Review {
+  id                   String              @id @default(uuid()) @db.Uuid
+  documentId           String              @db.Uuid @map("document_id")
+  document             Document            @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  aiAnalysisId         String?             @db.Uuid @map("ai_analysis_id")
+  aiAnalysis           AiAnalysis?         @relation(fields: [aiAnalysisId], references: [id], onDelete: SetNull)
+  reviewerId           String              @db.Uuid @map("reviewer_id")
+  reviewer             User                @relation(fields: [reviewerId], references: [id], onDelete: Restrict)
+  previousStatus       ReviewStatus        @map("previous_status")
+  newStatus            ReviewStatus        @map("new_status")
+  aiVerificationAction VerificationStatus? @map("ai_verification_action")
+  editedMetadataJson   Json?               @map("edited_metadata_json")
+  remarks              String?             @db.Text
+  reviewedAt           DateTime            @default(now()) @map("reviewed_at")
+  createdAt            DateTime            @default(now()) @map("created_at")
+  updatedAt            DateTime            @updatedAt @map("updated_at")
+
+  @@index([documentId])
+  @@index([reviewerId])
+  @@index([reviewedAt])
+  @@map("reviews")
+}
+
+model Notification {
+  id         String           @id @default(uuid()) @db.Uuid
+  userId     String           @db.Uuid @map("user_id")
+  user       User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type       NotificationType
+  title      String
+  message    String
+  entityType String?          @map("entity_type")
+  entityId   String?          @map("entity_id")
+  isRead     Boolean          @default(false) @map("is_read")
+  readAt     DateTime?        @map("read_at")
+  createdAt  DateTime         @default(now()) @map("created_at")
+
+  @@index([userId])
+  @@index([isRead])
+  @@index([createdAt])
+  @@map("notifications")
+}
+
+model AuditLog {
+  id          String   @id @default(uuid()) @db.Uuid
+  userId      String?  @db.Uuid @map("user_id")
+  user        User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  action      String
+  entityType  String   @map("entity_type")
+  entityId    String?  @map("entity_id")
+  detailsJson Json?    @map("details_json")
+  ipAddress   String?  @map("ip_address")
+  userAgent   String?  @map("user_agent")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([userId])
+  @@index([action])
+  @@index([entityType])
+  @@index([entityId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+model SystemSetting {
+  key         String   @id
+  value       Json
+  description String?
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("system_settings")
+}
