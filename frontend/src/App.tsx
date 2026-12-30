@@ -22,6 +22,14 @@ const NotificationsPage = lazy(() =>
 const UsersPage = lazy(() => import("@/pages/UsersPage").then((m) => ({ default: m.UsersPage })));
 const AuditLogsPage = lazy(() => import("@/pages/AuditLogsPage").then((m) => ({ default: m.AuditLogsPage })));
 const SettingsPage = lazy(() => import("@/pages/SettingsPage").then((m) => ({ default: m.SettingsPage })));
+const OfficesPage = lazy(() => import("@/pages/OfficesPage").then((m) => ({ default: m.OfficesPage })));
+const AssistancePage = lazy(() => import("@/pages/AssistancePage").then((m) => ({ default: m.AssistancePage })));
+const CommunicationsPage = lazy(() =>
+  import("@/pages/CommunicationsPage").then((m) => ({ default: m.CommunicationsPage }))
+);
+const SystemAdminPage = lazy(() =>
+  import("@/pages/SystemAdminPage").then((m) => ({ default: m.SystemAdminPage }))
+);
 
 function PageLoader() {
   return (
@@ -86,6 +94,9 @@ export function App() {
             >
               <Route index element={<DashboardPage />} />
               <Route path="lgus" element={<LgusPage />} />
+              <Route path="offices" element={<OfficesPage />} />
+              <Route path="assistance" element={<AssistancePage />} />
+              <Route path="communications" element={<CommunicationsPage />} />
               <Route path="documents" element={<DocumentsPage />} />
               <Route path="ai-intelligence" element={<AiIntelligencePage />} />
               <Route path="compliance" element={<CompliancePage />} />
@@ -105,6 +116,14 @@ export function App() {
                 element={
                   <ProtectedRoute roles={["ADMIN"]}>
                     <AuditLogsPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="system-admin"
+                element={
+                  <ProtectedRoute roles={["ADMIN"]}>
+                    <SystemAdminPage />
                   </ProtectedRoute>
                 }
               />

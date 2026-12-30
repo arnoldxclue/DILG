@@ -1,7 +1,15 @@
 import { Request, Response } from "express";
-import { LguStatus, Prisma, ProcessingStatus, ReviewStatus, RoleName, SubmissionStatus } from "@prisma/client";
+import {
+  AssistanceStatus,
+  LguStatus,
+  Prisma,
+  ProcessingStatus,
+  ReviewStatus,
+  SubmissionStatus
+} from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../config/prisma";
+import { isAdminTierRole } from "../middleware/auth";
 import { sendSuccess } from "../utils/apiResponse";
 
 const dashboardFilterSchema = z.object({
@@ -40,6 +48,10 @@ export async function getDashboardSummary(req: Request, res: Response): Promise<
     status: LguStatus.ACTIVE,
     ...(filters.isDemo !== undefined ? { isDemo: filters.isDemo === "true" } : {})
   };
+  const assistanceWhere: Prisma.AssistanceRequestWhereInput = {
+    ...(filters.lguId ? { lguId: filters.lguId } : {}),
+    ...(filters.isDemo !== undefined ? { isDemo: filters.isDemo === "true" } : {})
+  };
 
   const [
     totalDocuments,
@@ -48,8 +60,19 @@ export async function getDashboardSummary(req: Request, res: Response): Promise<
     pendingReviews,
     reviewedDocuments,
     missingSubmissions,
+    totalRegisteredUsers,
+    activePersonnel,
+    totalOffices,
+    pendingAssistanceRequests,
+    approvedRequests,
+    completedTransactions,
     recentUploads,
-    recentActivitiesRaw
+    recentActivitiesRaw,
+    pendingApprovalList,
+    latestAnnouncements,
+    assistanceByStatusRaw,
+    assistanceTimelineRaw,
+    regionsRaw
   ] = await Promise.all([
     prisma.document.count({ where: docWhere }),
     prisma.lgu.count({ where: lguWhere }),
@@ -75,6 +98,40 @@ export async function getDashboardSummary(req: Request, res: Response): Promise<
         ...(filters.isDemo !== undefined ? { lgu: { isDemo: filters.isDemo === "true" } } : {})
       }
     }),
+    prisma.user.count({
+      where: filters.isDemo !== undefined ? { isDemo: filters.isDemo === "true" } : undefined
+    }),
+    prisma.user.count({
+      where: {
+        isActive: true,
+        ...(filters.isDemo !== undefined ? { isDemo: filters.isDemo === "true" } : {})
+      }
+    }),
+    prisma.office.count({
+      where: {
+        isActive: true,
+        ...(filters.isDemo !== undefined ? { isDemo: filters.isDemo === "true" } : {})
+      }
+    }),
+    prisma.assistanceRequest.count({
+      where: {
+        ...assistanceWhere,
+        status: {
+          in: [
+            AssistanceStatus.DRAFT,
+            AssistanceStatus.SUBMITTED,
+            AssistanceStatus.UNDER_REVIEW,
+            AssistanceStatus.FOR_COMPLIANCE
+          ]
+        }
+      }
+    }),
+    prisma.assistanceRequest.count({
+      where: { ...assistanceWhere, status: AssistanceStatus.APPROVED }
+    }),
+    prisma.assistanceRequest.count({
+      where: { ...assistanceWhere, status: AssistanceStatus.COMPLETED }
+    }),
     prisma.document.findMany({
       where: docWhere,
       orderBy: { submittedAt: "desc" },
@@ -97,10 +154,83 @@ export async function getDashboardSummary(req: Request, res: Response): Promise<
       include: {
         user: { select: { id: true, fullName: true, role: { select: { name: true } } } }
       }
+    }),
+    prisma.assistanceRequest.findMany({
+      where: {
+        ...assistanceWhere,
+        status: {
+          in: [AssistanceStatus.SUBMITTED, AssistanceStatus.UNDER_REVIEW, AssistanceStatus.FOR_COMPLIANCE]
+        }
+      },
+      orderBy: [{ priority: "desc" }, { createdAt: "desc" }],
+      take: 6,
+      select: {
+        id: true,
+        referenceNumber: true,
+        title: true,
+        requestType: true,
+        status: true,
+        priority: true,
+        createdAt: true,
+        isDemo: true,
+        lgu: { select: { id: true, name: true, isDemo: true } },
+        assignedTo: { select: { id: true, fullName: true } }
+      }
+    }),
+    prisma.announcement.findMany({
+      where: {
+        isActive: true,
+        ...(filters.isDemo !== undefined ? { isDemo: filters.isDemo === "true" } : {})
+      },
+      orderBy: [{ isPinned: "desc" }, { publishedAt: "desc" }],
+      take: 5,
+      select: {
+        id: true,
+        title: true,
+        content: true,
+        category: true,
+        priority: true,
+        isPinned: true,
+        isDemo: true,
+        publishedAt: true,
+        publishedBy: { select: { fullName: true } }
+      }
+    }),
+    prisma.assistanceRequest.groupBy({
+      by: ["status"],
+      where: assistanceWhere,
+      _count: { _all: true }
+    }),
+    prisma.assistanceRequest.findMany({
+      where: assistanceWhere,
+      select: { createdAt: true, status: true }
+    }),
+    prisma.region.findMany({
+      where: filters.isDemo !== undefined ? { isDemo: filters.isDemo === "true" } : undefined,
+      include: {
+        lgus: {
+          where: { deletedAt: null },
+          select: {
+            id: true,
+            _count: {
+              select: {
+                documents: { where: { deletedAt: null } },
+                assistanceRequests: true
+              }
+            },
+            assistanceRequests: {
+              where: { status: { in: [AssistanceStatus.APPROVED, AssistanceStatus.COMPLETED] } },
+              select: { id: true }
+            }
+          }
+        },
+        _count: { select: { offices: true } }
+      },
+      orderBy: { name: "asc" }
     })
   ]);
 
-  const isPrivilegedAuditViewer = req.user!.role === RoleName.ADMIN;
+  const isPrivilegedAuditViewer = isAdminTierRole(req.user!.role);
   const recentActivities = recentActivitiesRaw.map((entry) => ({
     id: entry.id,
     action: entry.action,
@@ -109,6 +239,46 @@ export async function getDashboardSummary(req: Request, res: Response): Promise<
     actorName: entry.user?.fullName ?? "System",
     ...(isPrivilegedAuditViewer ? { entityId: entry.entityId, detailsJson: entry.detailsJson } : {})
   }));
+
+  const assistanceStatusDistribution = assistanceByStatusRaw.map((row) => ({
+    status: row.status,
+    count: row._count._all
+  }));
+
+  const trendMap = new Map<string, { month: string; total: number; approvedOrCompleted: number }>();
+  for (const row of assistanceTimelineRaw) {
+    const month = row.createdAt.toISOString().slice(0, 7);
+    const current = trendMap.get(month) ?? { month, total: 0, approvedOrCompleted: 0 };
+    current.total += 1;
+    if (row.status === AssistanceStatus.APPROVED || row.status === AssistanceStatus.COMPLETED) {
+      current.approvedOrCompleted += 1;
+    }
+    trendMap.set(month, current);
+  }
+  const assistanceMonthlyTrends = Array.from(trendMap.values()).sort((a, b) =>
+    a.month.localeCompare(b.month)
+  );
+
+  const regionalPerformance = regionsRaw.map((region) => {
+    const lguCount = region.lgus.length;
+    const documentCount = region.lgus.reduce((sum, l) => sum + l._count.documents, 0);
+    const assistanceCount = region.lgus.reduce((sum, l) => sum + l._count.assistanceRequests, 0);
+    const approvedAssistanceCount = region.lgus.reduce(
+      (sum, l) => sum + l.assistanceRequests.length,
+      0
+    );
+    return {
+      regionId: region.id,
+      regionCode: region.code,
+      regionName: region.name,
+      isDemo: region.isDemo,
+      officeCount: region._count.offices,
+      lguCount,
+      documentCount,
+      assistanceCount,
+      approvedAssistanceCount
+    };
+  });
 
   return sendSuccess(
     res,
@@ -119,10 +289,21 @@ export async function getDashboardSummary(req: Request, res: Response): Promise<
         aiProcessedDocuments,
         pendingReviews,
         reviewedDocuments,
-        missingSubmissions
+        missingSubmissions,
+        totalRegisteredUsers,
+        activePersonnel,
+        totalOffices,
+        pendingAssistanceRequests,
+        approvedRequests,
+        completedTransactions
       },
       recentUploads,
-      recentActivities
+      recentActivities,
+      pendingApprovalList,
+      latestAnnouncements,
+      assistanceStatusDistribution,
+      assistanceMonthlyTrends,
+      regionalPerformance
     },
     "Dashboard summary retrieved"
   );

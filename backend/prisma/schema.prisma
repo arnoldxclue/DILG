@@ -8,9 +8,17 @@ datasource db {
 }
 
 enum RoleName {
+  SUPER_ADMINISTRATOR
+  DILG_ADMINISTRATOR
+  REGIONAL_ADMINISTRATOR
+  PROVINCIAL_ADMINISTRATOR
+  CITY_MUNICIPAL_ADMINISTRATOR
+  ENCODER
+  REVIEWER
+  APPROVING_OFFICER
+  READ_ONLY_USER
   ADMIN
   DILG_PERSONNEL
-  REVIEWER
   VIEWER
 }
 
@@ -76,7 +84,40 @@ enum NotificationType {
   DEADLINE_APPROACHING
   STATUS_CHANGED
   REVIEWER_REMARK
+  ASSISTANCE_SUBMITTED
+  ASSISTANCE_STATUS_CHANGED
+  ANNOUNCEMENT_PUBLISHED
   SYSTEM
+}
+
+enum OfficeLevel {
+  CENTRAL
+  REGIONAL
+  PROVINCIAL
+  CITY_MUNICIPAL
+}
+
+enum AssistanceStatus {
+  DRAFT
+  SUBMITTED
+  UNDER_REVIEW
+  FOR_COMPLIANCE
+  APPROVED
+  REJECTED
+  COMPLETED
+}
+
+enum AssistancePriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+enum AnnouncementPriority {
+  NORMAL
+  IMPORTANT
+  URGENT
 }
 
 model Role {
@@ -88,65 +129,242 @@ model Role {
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
 
-  users User[]
+  users           User[]
+  rolePermissions RolePermission[]
+  userRoles       UserRole[]
 
   @@map("roles")
 }
 
+model Permission {
+  id          String   @id @default(uuid()) @db.Uuid
+  code        String   @unique
+  module      String
+  name        String
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  rolePermissions RolePermission[]
+
+  @@index([module])
+  @@map("permissions")
+}
+
+model RolePermission {
+  id           String     @id @default(uuid()) @db.Uuid
+  roleId       String     @db.Uuid @map("role_id")
+  permissionId String     @db.Uuid @map("permission_id")
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+  createdAt    DateTime   @default(now()) @map("created_at")
+
+  @@unique([roleId, permissionId])
+  @@index([permissionId])
+  @@map("role_permissions")
+}
+
+model UserRole {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String   @db.Uuid @map("user_id")
+  roleId     String   @db.Uuid @map("role_id")
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role       Role     @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  assignedAt DateTime @default(now()) @map("assigned_at")
+
+  @@unique([userId, roleId])
+  @@index([roleId])
+  @@map("user_roles")
+}
+
 model User {
-  id            String    @id @default(uuid()) @db.Uuid
-  email         String    @unique
-  username      String    @unique
-  fullName      String    @map("full_name")
-  positionTitle String?   @map("position_title")
-  passwordHash  String    @map("password_hash")
-  roleId        String    @db.Uuid @map("role_id")
-  role          Role      @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  id                  String    @id @default(uuid()) @db.Uuid
+  email               String    @unique
+  username            String    @unique
+  fullName            String    @map("full_name")
+  positionTitle       String?   @map("position_title")
+  passwordHash        String    @map("password_hash")
+  roleId              String    @db.Uuid @map("role_id")
+  role                Role      @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  assignedOfficeId    String?   @db.Uuid @map("assigned_office_id")
+  assignedOffice      Office?   @relation(fields: [assignedOfficeId], references: [id], onDelete: SetNull)
   isActive            Boolean   @default(true) @map("is_active")
   isDemo              Boolean   @default(false) @map("is_demo")
+  mfaEnabled          Boolean   @default(false) @map("mfa_enabled")
+  mfaSecret           String?   @map("mfa_secret")
   tokenVersion        Int       @default(1) @map("token_version")
   failedLoginAttempts Int       @default(0) @map("failed_login_attempts")
   lockedUntil         DateTime? @map("locked_until")
   lastLoginAt         DateTime? @map("last_login_at")
-  createdAt     DateTime  @default(now()) @map("created_at")
-  updatedAt     DateTime  @updatedAt @map("updated_at")
+  createdAt           DateTime  @default(now()) @map("created_at")
+  updatedAt           DateTime  @updatedAt @map("updated_at")
 
-  uploadedDocuments   Document[]        @relation("UploadedDocuments")
-  documentVersions    DocumentVersion[]
-  aiProcessingJobs    AiProcessingJob[]
-  verifiedAnalyses    AiAnalysis[]      @relation("VerifiedAnalyses")
-  createdRequirements Requirement[]
-  recordedSubmissions Submission[]      @relation("RecordedSubmissions")
-  updatedSubmissions  Submission[]      @relation("UpdatedSubmissions")
-  reviews             Review[]
-  notifications       Notification[]
-  auditLogs           AuditLog[]
+  userRoles                   UserRole[]
+  loginHistories              LoginHistory[]
+  uploadedDocuments           Document[]                 @relation("UploadedDocuments")
+  documentVersions            DocumentVersion[]
+  aiProcessingJobs            AiProcessingJob[]
+  verifiedAnalyses            AiAnalysis[]               @relation("VerifiedAnalyses")
+  createdRequirements         Requirement[]
+  recordedSubmissions         Submission[]               @relation("RecordedSubmissions")
+  updatedSubmissions          Submission[]               @relation("UpdatedSubmissions")
+  reviews                     Review[]
+  notifications               Notification[]
+  auditLogs                   AuditLog[]
+  submittedAssistanceRequests AssistanceRequest[]        @relation("SubmittedAssistanceRequests")
+  assignedAssistanceRequests  AssistanceRequest[]        @relation("AssignedAssistanceRequests")
+  reviewedAssistanceRequests  AssistanceRequest[]        @relation("ReviewedAssistanceRequests")
+  approvedAssistanceRequests  AssistanceRequest[]        @relation("ApprovedAssistanceRequests")
+  assistanceRequestHistories  AssistanceRequestHistory[]
+  publishedAnnouncements      Announcement[]
 
   @@index([roleId])
+  @@index([assignedOfficeId])
   @@index([isActive])
   @@map("users")
 }
 
-model Lgu {
-  id           String    @id @default(uuid()) @db.Uuid
-  lguCode      String    @unique @map("lgu_code")
-  name         String
-  lguType      LguType   @default(MUNICIPALITY) @map("lgu_type")
-  municipality String
-  province     String    @default("Iloilo")
-  focalPerson  String?   @map("focal_person")
-  contactEmail String?   @map("contact_email")
-  contactPhone String?   @map("contact_phone")
-  status       LguStatus @default(ACTIVE)
-  isDemo       Boolean   @default(false) @map("is_demo")
-  deletedAt    DateTime? @map("deleted_at")
-  createdAt    DateTime  @default(now()) @map("created_at")
-  updatedAt    DateTime  @updatedAt @map("updated_at")
+model Region {
+  id          String   @id @default(uuid()) @db.Uuid
+  code        String   @unique
+  name        String   @unique
+  description String?
+  isDemo      Boolean  @default(false) @map("is_demo")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
 
-  documents       Document[]
-  lguRequirements LguRequirement[]
+  provinces     Province[]
+  offices       Office[]
+  lgus          Lgu[]
+  announcements Announcement[]
+
+  @@map("regions")
+}
+
+model Province {
+  id        String   @id @default(uuid()) @db.Uuid
+  regionId  String   @db.Uuid @map("region_id")
+  region    Region   @relation(fields: [regionId], references: [id], onDelete: Restrict)
+  code      String   @unique
+  name      String
+  isDemo    Boolean  @default(false) @map("is_demo")
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  citiesMunicipalities CityMunicipality[]
+  offices              Office[]
+  lgus                 Lgu[]
+
+  @@unique([regionId, name])
+  @@index([regionId])
+  @@map("provinces")
+}
+
+model CityMunicipality {
+  id             String   @id @default(uuid()) @db.Uuid
+  provinceId     String   @db.Uuid @map("province_id")
+  province       Province @relation(fields: [provinceId], references: [id], onDelete: Restrict)
+  code           String   @unique
+  name           String
+  classification String   @default("Municipality")
+  isDemo         Boolean  @default(false) @map("is_demo")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  barangays Barangay[]
+  offices   Office[]
+  lgus      Lgu[]
+
+  @@unique([provinceId, name])
+  @@index([provinceId])
+  @@map("cities_municipalities")
+}
+
+model Barangay {
+  id                 String           @id @default(uuid()) @db.Uuid
+  cityMunicipalityId String           @db.Uuid @map("city_municipality_id")
+  cityMunicipality   CityMunicipality @relation(fields: [cityMunicipalityId], references: [id], onDelete: Restrict)
+  code               String           @unique
+  name               String
+  isDemo             Boolean          @default(false) @map("is_demo")
+  createdAt          DateTime         @default(now()) @map("created_at")
+  updatedAt          DateTime         @updatedAt @map("updated_at")
+
+  lgus Lgu[]
+
+  @@unique([cityMunicipalityId, name])
+  @@index([cityMunicipalityId])
+  @@map("barangays")
+}
+
+model Office {
+  id                 String            @id @default(uuid()) @db.Uuid
+  officeCode         String            @unique @map("office_code")
+  name               String
+  officeLevel        OfficeLevel       @default(PROVINCIAL) @map("office_level")
+  regionId           String?           @db.Uuid @map("region_id")
+  region             Region?           @relation(fields: [regionId], references: [id], onDelete: SetNull)
+  provinceId         String?           @db.Uuid @map("province_id")
+  province           Province?         @relation(fields: [provinceId], references: [id], onDelete: SetNull)
+  cityMunicipalityId String?           @db.Uuid @map("city_municipality_id")
+  cityMunicipality   CityMunicipality? @relation(fields: [cityMunicipalityId], references: [id], onDelete: SetNull)
+  address            String?
+  contactEmail       String?           @map("contact_email")
+  contactPhone       String?           @map("contact_phone")
+  headOfficer        String?           @map("head_officer")
+  isActive           Boolean           @default(true) @map("is_active")
+  isDemo             Boolean           @default(false) @map("is_demo")
+  createdAt          DateTime          @default(now()) @map("created_at")
+  updatedAt          DateTime          @updatedAt @map("updated_at")
+
+  users              User[]
+  lgus               Lgu[]
+  assistanceRequests AssistanceRequest[]
+
+  @@index([officeLevel])
+  @@index([regionId])
+  @@index([provinceId])
+  @@index([cityMunicipalityId])
+  @@index([isActive])
+  @@map("offices")
+}
+
+model Lgu {
+  id                 String            @id @default(uuid()) @db.Uuid
+  lguCode            String            @unique @map("lgu_code")
+  name               String
+  lguType            LguType           @default(MUNICIPALITY) @map("lgu_type")
+  lguClassification  String?           @map("lgu_classification")
+  municipality       String
+  province           String            @default("Iloilo")
+  regionId           String?           @db.Uuid @map("region_id")
+  region             Region?           @relation(fields: [regionId], references: [id], onDelete: SetNull)
+  provinceId         String?           @db.Uuid @map("province_id")
+  provinceEntity     Province?         @relation(fields: [provinceId], references: [id], onDelete: SetNull)
+  cityMunicipalityId String?           @db.Uuid @map("city_municipality_id")
+  cityMunicipality   CityMunicipality? @relation(fields: [cityMunicipalityId], references: [id], onDelete: SetNull)
+  barangayId         String?           @db.Uuid @map("barangay_id")
+  barangay           Barangay?         @relation(fields: [barangayId], references: [id], onDelete: SetNull)
+  assignedOfficeId   String?           @db.Uuid @map("assigned_office_id")
+  assignedOffice     Office?           @relation(fields: [assignedOfficeId], references: [id], onDelete: SetNull)
+  focalPerson        String?           @map("focal_person")
+  contactEmail       String?           @map("contact_email")
+  contactPhone       String?           @map("contact_phone")
+  status             LguStatus         @default(ACTIVE)
+  isDemo             Boolean           @default(false) @map("is_demo")
+  deletedAt          DateTime?         @map("deleted_at")
+  createdAt          DateTime          @default(now()) @map("created_at")
+  updatedAt          DateTime          @updatedAt @map("updated_at")
+
+  documents          Document[]
+  lguRequirements    LguRequirement[]
+  assistanceRequests AssistanceRequest[]
 
   @@index([municipality])
+  @@index([regionId])
+  @@index([provinceId])
+  @@index([cityMunicipalityId])
+  @@index([barangayId])
+  @@index([assignedOfficeId])
   @@index([status])
   @@index([isDemo])
   @@index([deletedAt])
@@ -210,6 +428,7 @@ model Document {
   aiAnalyses       AiAnalysis[]
   submissions      Submission[]
   reviews          Review[]
+  requestDocuments RequestDocument[]
 
   @@index([lguId])
   @@index([categoryId])
@@ -442,6 +661,127 @@ model AuditLog {
   @@index([entityId])
   @@index([createdAt])
   @@map("audit_logs")
+}
+
+model AssistanceRequest {
+  id              String             @id @default(uuid()) @db.Uuid
+  referenceNumber String             @unique @map("reference_number")
+  title           String
+  requestType     String             @map("request_type")
+  description     String
+  lguId           String             @db.Uuid @map("lgu_id")
+  lgu             Lgu                @relation(fields: [lguId], references: [id], onDelete: Restrict)
+  officeId        String?            @db.Uuid @map("office_id")
+  office          Office?            @relation(fields: [officeId], references: [id], onDelete: SetNull)
+  submittedById   String             @db.Uuid @map("submitted_by_id")
+  submittedBy     User               @relation("SubmittedAssistanceRequests", fields: [submittedById], references: [id], onDelete: Restrict)
+  assignedToId    String?            @db.Uuid @map("assigned_to_id")
+  assignedTo      User?              @relation("AssignedAssistanceRequests", fields: [assignedToId], references: [id], onDelete: SetNull)
+  reviewedById    String?            @db.Uuid @map("reviewed_by_id")
+  reviewedBy      User?              @relation("ReviewedAssistanceRequests", fields: [reviewedById], references: [id], onDelete: SetNull)
+  approvedById    String?            @db.Uuid @map("approved_by_id")
+  approvedBy      User?              @relation("ApprovedAssistanceRequests", fields: [approvedById], references: [id], onDelete: SetNull)
+  status          AssistanceStatus   @default(DRAFT)
+  priority        AssistancePriority @default(NORMAL)
+  requestedAmount Decimal?           @db.Decimal(14, 2) @map("requested_amount")
+  remarks         String?
+  recommendations String?
+  targetDate      DateTime?          @map("target_date")
+  submittedAt     DateTime?          @map("submitted_at")
+  reviewedAt      DateTime?          @map("reviewed_at")
+  approvedAt      DateTime?          @map("approved_at")
+  completedAt     DateTime?          @map("completed_at")
+  isDemo          Boolean            @default(false) @map("is_demo")
+  createdAt       DateTime           @default(now()) @map("created_at")
+  updatedAt       DateTime           @updatedAt @map("updated_at")
+
+  documents RequestDocument[]
+  history   AssistanceRequestHistory[]
+
+  @@index([lguId])
+  @@index([officeId])
+  @@index([submittedById])
+  @@index([assignedToId])
+  @@index([status])
+  @@index([priority])
+  @@index([createdAt])
+  @@index([isDemo])
+  @@map("assistance_requests")
+}
+
+model RequestDocument {
+  id         String            @id @default(uuid()) @db.Uuid
+  requestId  String            @db.Uuid @map("request_id")
+  documentId String            @db.Uuid @map("document_id")
+  label      String?
+  request    AssistanceRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  document   Document          @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  createdAt  DateTime          @default(now()) @map("created_at")
+
+  @@unique([requestId, documentId])
+  @@index([documentId])
+  @@map("request_documents")
+}
+
+model AssistanceRequestHistory {
+  id         String            @id @default(uuid()) @db.Uuid
+  requestId  String            @db.Uuid @map("request_id")
+  actorId    String?           @db.Uuid @map("actor_id")
+  fromStatus AssistanceStatus? @map("from_status")
+  toStatus   AssistanceStatus  @map("to_status")
+  action     String
+  notes      String?
+  request    AssistanceRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  actor      User?             @relation(fields: [actorId], references: [id], onDelete: SetNull)
+  createdAt  DateTime          @default(now()) @map("created_at")
+
+  @@index([requestId])
+  @@index([actorId])
+  @@map("assistance_request_histories")
+}
+
+model Announcement {
+  id             String               @id @default(uuid()) @db.Uuid
+  title          String
+  content        String
+  category       String               @default("Advisory")
+  priority       AnnouncementPriority @default(NORMAL)
+  targetRegionId String?              @db.Uuid @map("target_region_id")
+  targetRegion   Region?              @relation(fields: [targetRegionId], references: [id], onDelete: SetNull)
+  publishedById  String               @db.Uuid @map("published_by_id")
+  publishedBy    User                 @relation(fields: [publishedById], references: [id], onDelete: Restrict)
+  isPinned       Boolean              @default(false) @map("is_pinned")
+  isActive       Boolean              @default(true) @map("is_active")
+  isDemo         Boolean              @default(false) @map("is_demo")
+  publishedAt    DateTime             @default(now()) @map("published_at")
+  expiresAt      DateTime?            @map("expires_at")
+  createdAt      DateTime             @default(now()) @map("created_at")
+  updatedAt      DateTime             @updatedAt @map("updated_at")
+
+  @@index([targetRegionId])
+  @@index([publishedById])
+  @@index([isActive])
+  @@index([isPinned])
+  @@index([publishedAt])
+  @@map("announcements")
+}
+
+model LoginHistory {
+  id            String   @id @default(uuid()) @db.Uuid
+  userId        String?  @db.Uuid @map("user_id")
+  user          User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  username      String
+  success       Boolean
+  failureReason String?  @map("failure_reason")
+  mfaUsed       Boolean  @default(false) @map("mfa_used")
+  ipAddress     String?  @map("ip_address")
+  userAgent     String?  @map("user_agent")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@index([userId])
+  @@index([createdAt])
+  @@index([success])
+  @@map("login_histories")
 }
 
 model SystemSetting {

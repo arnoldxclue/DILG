@@ -1,14 +1,26 @@
 import {
   AiAnalysisSummary,
+  AnnouncementRecord,
   ApiSuccessResponse,
+  AssistanceRequestDetail,
+  AssistanceRequestRecord,
+  AssistanceStatus,
   AuditLogItem,
+  BarangayItem,
+  CityMunicipalityItem,
   DashboardSummary,
   DocumentCategory,
   DocumentRecord,
   DocumentStatistics,
   LguRecord,
+  LoginHistoryRecord,
   NotificationItem,
+  OfficeRecord,
+  PermissionItem,
+  ProvinceItem,
+  RegionItem,
   RoleInfo,
+  RoleWithPermissions,
   ReviewStatus,
   SubmissionStatistics,
   SubmissionStatus,
@@ -18,10 +30,16 @@ import {
 import { apiFetch, apiFetchBlob, buildQueryString } from "./apiClient";
 
 export const authApi = {
-  login: (identifier: string, password: string) =>
-    apiFetch<ApiSuccessResponse<{ token: string; user: UserProfile }>>("/auth/login", {
+  login: (identifier: string, password: string, totpCode?: string) =>
+    apiFetch<
+      ApiSuccessResponse<{
+        token?: string;
+        mfaRequired?: boolean;
+        user: UserProfile | { id: string; username: string; fullName: string };
+      }>
+    >("/auth/login", {
       method: "POST",
-      body: JSON.stringify({ identifier, password })
+      body: JSON.stringify({ identifier, password, ...(totpCode ? { totpCode } : {}) })
     }),
   logout: () =>
     apiFetch<ApiSuccessResponse<null>>("/auth/logout", {
@@ -37,7 +55,26 @@ export const authApi = {
     apiFetch<ApiSuccessResponse<UserProfile>>("/auth/profile", {
       method: "PUT",
       body: JSON.stringify({ fullName, positionTitle })
-    })
+    }),
+  setupMfa: () =>
+    apiFetch<ApiSuccessResponse<{ secret: string; otpauthUri: string; mfaEnabled: boolean }>>(
+      "/auth/mfa/setup",
+      { method: "POST" }
+    ),
+  verifyMfa: (code: string) =>
+    apiFetch<ApiSuccessResponse<{ mfaEnabled: boolean }>>("/auth/mfa/verify", {
+      method: "POST",
+      body: JSON.stringify({ code })
+    }),
+  disableMfa: (currentPassword: string, code?: string) =>
+    apiFetch<ApiSuccessResponse<{ mfaEnabled: boolean }>>("/auth/mfa/disable", {
+      method: "POST",
+      body: JSON.stringify({ currentPassword, ...(code ? { code } : {}) })
+    }),
+  loginHistory: (params: Record<string, string | number | undefined>) =>
+    apiFetch<ApiSuccessResponse<LoginHistoryRecord[]>>(
+      `/auth/login-history${buildQueryString(params)}`
+    )
 };
 
 export const dashboardApi = {
@@ -246,6 +283,11 @@ export const userApi = {
   unlock: (id: string) =>
     apiFetch<ApiSuccessResponse<UserProfile>>(`/users/${id}/unlock`, {
       method: "POST"
+    }),
+  resetPassword: (id: string, newPassword: string) =>
+    apiFetch<ApiSuccessResponse<UserProfile>>(`/users/${id}/reset-password`, {
+      method: "POST",
+      body: JSON.stringify({ newPassword })
     })
 };
 
@@ -574,5 +616,245 @@ export const reportApi = {
   exportPdf: (params: Record<string, string | undefined>) =>
     apiFetchBlob(`/reports/export/pdf${buildQueryString(params)}`),
   exportExcel: (params: Record<string, string | undefined>) =>
-    apiFetchBlob(`/reports/export/excel${buildQueryString(params)}`)
+    apiFetchBlob(`/reports/export/excel${buildQueryString(params)}`),
+  assistance: (params: Record<string, string | undefined>) =>
+    apiFetch<
+      ApiSuccessResponse<{
+        summary: {
+          totalRequests: number;
+          pendingCount: number;
+          approvedCount: number;
+          completedCount: number;
+          rejectedCount: number;
+        };
+        records: Array<{
+          id: string;
+          referenceNumber: string;
+          title: string;
+          requestType: string;
+          lguName: string;
+          officeName: string;
+          status: string;
+          priority: string;
+          submittedBy: string;
+          assignedTo: string;
+          approvedBy: string;
+          createdAt: string;
+          isDemo: boolean;
+        }>;
+      }>
+    >(`/reports/assistance${buildQueryString(params)}`),
+  users: (params: Record<string, string | undefined>) =>
+    apiFetch<
+      ApiSuccessResponse<{
+        summary: {
+          totalUsers: number;
+          activeUsers: number;
+          inactiveUsers: number;
+          mfaEnabledUsers: number;
+        };
+        records: Array<{
+          id: string;
+          username: string;
+          fullName: string;
+          email: string;
+          positionTitle: string;
+          roleName: string;
+          roleDisplayName: string;
+          officeName: string;
+          isActive: boolean;
+          mfaEnabled: boolean;
+          lastLoginAt: string | null;
+          isDemo: boolean;
+        }>;
+      }>
+    >(`/reports/users${buildQueryString(params)}`),
+  regional: (params: Record<string, string | undefined>) =>
+    apiFetch<
+      ApiSuccessResponse<{
+        summary: {
+          totalRegions: number;
+          totalOffices: number;
+          totalLgus: number;
+          totalDocuments: number;
+          totalAssistanceRequests: number;
+        };
+        records: Array<{
+          id: string;
+          regionCode: string;
+          regionName: string;
+          provinceCount: number;
+          officeCount: number;
+          lguCount: number;
+          documentCount: number;
+          assistanceCount: number;
+          approvedAssistanceCount: number;
+          isDemo: boolean;
+        }>;
+      }>
+    >(`/reports/regional${buildQueryString(params)}`)
+};
+
+export const roleApi = {
+  list: () => apiFetch<ApiSuccessResponse<RoleWithPermissions[]>>("/roles"),
+  permissions: () => apiFetch<ApiSuccessResponse<PermissionItem[]>>("/roles/permissions"),
+  updatePermissions: (roleId: string, permissionIds: string[]) =>
+    apiFetch<ApiSuccessResponse<RoleWithPermissions>>(`/roles/${roleId}/permissions`, {
+      method: "PUT",
+      body: JSON.stringify({ permissionIds })
+    }),
+  listUserAssignments: () =>
+    apiFetch<
+      ApiSuccessResponse<
+        Array<{
+          id: string;
+          mfaEnabled: boolean;
+          assignedOfficeId: string | null;
+          assignedOffice: { id: string; officeCode: string; name: string; officeLevel: string } | null;
+          userRoles: Array<{ role: { id: string; name: string; displayName: string } }>;
+        }>
+      >
+    >("/roles/users/assignments"),
+  updateUserAssignments: (
+    userId: string,
+    payload: { assignedOfficeId?: string | null; additionalRoleIds?: string[] }
+  ) =>
+    apiFetch<ApiSuccessResponse<unknown>>(`/roles/users/${userId}/assignments`, {
+      method: "PUT",
+      body: JSON.stringify(payload)
+    })
+};
+
+export const geographyApi = {
+  tree: () =>
+    apiFetch<
+      ApiSuccessResponse<
+        Array<
+          RegionItem & {
+            provinces: Array<
+              ProvinceItem & {
+                citiesMunicipalities: Array<
+                  CityMunicipalityItem & {
+                    barangays: BarangayItem[];
+                  }
+                >;
+              }
+            >;
+          }
+        >
+      >
+    >("/geography/tree"),
+  regions: () => apiFetch<ApiSuccessResponse<RegionItem[]>>("/geography/regions"),
+  createRegion: (payload: Record<string, unknown>) =>
+    apiFetch<ApiSuccessResponse<RegionItem>>("/geography/regions", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    }),
+  provinces: (regionId?: string) =>
+    apiFetch<ApiSuccessResponse<ProvinceItem[]>>(
+      `/geography/provinces${buildQueryString({ regionId })}`
+    ),
+  createProvince: (payload: Record<string, unknown>) =>
+    apiFetch<ApiSuccessResponse<ProvinceItem>>("/geography/provinces", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    }),
+  citiesMunicipalities: (provinceId?: string) =>
+    apiFetch<ApiSuccessResponse<CityMunicipalityItem[]>>(
+      `/geography/cities-municipalities${buildQueryString({ provinceId })}`
+    ),
+  createCityMunicipality: (payload: Record<string, unknown>) =>
+    apiFetch<ApiSuccessResponse<CityMunicipalityItem>>("/geography/cities-municipalities", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    }),
+  barangays: (cityMunicipalityId?: string) =>
+    apiFetch<ApiSuccessResponse<BarangayItem[]>>(
+      `/geography/barangays${buildQueryString({ cityMunicipalityId })}`
+    ),
+  createBarangay: (payload: Record<string, unknown>) =>
+    apiFetch<ApiSuccessResponse<BarangayItem>>("/geography/barangays", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    })
+};
+
+export const officeApi = {
+  list: (params: Record<string, string | number | undefined>) =>
+    apiFetch<ApiSuccessResponse<OfficeRecord[]>>(`/offices${buildQueryString(params)}`),
+  get: (id: string) => apiFetch<ApiSuccessResponse<OfficeRecord>>(`/offices/${id}`),
+  create: (payload: Record<string, unknown>) =>
+    apiFetch<ApiSuccessResponse<OfficeRecord>>("/offices", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    }),
+  update: (id: string, payload: Record<string, unknown>) =>
+    apiFetch<ApiSuccessResponse<OfficeRecord>>(`/offices/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(payload)
+    }),
+  deactivate: (id: string) =>
+    apiFetch<ApiSuccessResponse<OfficeRecord>>(`/offices/${id}`, { method: "DELETE" })
+};
+
+export const assistanceApi = {
+  list: (params: Record<string, string | number | undefined>) =>
+    apiFetch<ApiSuccessResponse<AssistanceRequestRecord[]>>(
+      `/assistance-requests${buildQueryString(params)}`
+    ),
+  get: (id: string) =>
+    apiFetch<ApiSuccessResponse<AssistanceRequestDetail>>(`/assistance-requests/${id}`),
+  create: (payload: Record<string, unknown>) =>
+    apiFetch<ApiSuccessResponse<AssistanceRequestRecord>>("/assistance-requests", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    }),
+  update: (id: string, payload: Record<string, unknown>) =>
+    apiFetch<ApiSuccessResponse<AssistanceRequestRecord>>(`/assistance-requests/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(payload)
+    }),
+  submit: (id: string) =>
+    apiFetch<ApiSuccessResponse<AssistanceRequestRecord>>(`/assistance-requests/${id}/submit`, {
+      method: "POST"
+    }),
+  assign: (id: string, payload: { assignedToId: string; notes?: string }) =>
+    apiFetch<ApiSuccessResponse<AssistanceRequestRecord>>(`/assistance-requests/${id}/assign`, {
+      method: "POST",
+      body: JSON.stringify(payload)
+    }),
+  transitionStatus: (
+    id: string,
+    payload: { status: AssistanceStatus; remarks?: string; recommendations?: string }
+  ) =>
+    apiFetch<ApiSuccessResponse<AssistanceRequestRecord>>(`/assistance-requests/${id}/status`, {
+      method: "POST",
+      body: JSON.stringify(payload)
+    }),
+  attachDocument: (id: string, documentId: string, label?: string) =>
+    apiFetch<ApiSuccessResponse<unknown>>(`/assistance-requests/${id}/documents`, {
+      method: "POST",
+      body: JSON.stringify({ documentId, label })
+    }),
+  removeDocument: (id: string, documentId: string) =>
+    apiFetch<ApiSuccessResponse<null>>(`/assistance-requests/${id}/documents/${documentId}`, {
+      method: "DELETE"
+    })
+};
+
+export const announcementApi = {
+  list: (params: Record<string, string | number | undefined>) =>
+    apiFetch<ApiSuccessResponse<AnnouncementRecord[]>>(`/announcements${buildQueryString(params)}`),
+  create: (payload: Record<string, unknown>) =>
+    apiFetch<ApiSuccessResponse<AnnouncementRecord>>("/announcements", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    }),
+  update: (id: string, payload: Record<string, unknown>) =>
+    apiFetch<ApiSuccessResponse<AnnouncementRecord>>(`/announcements/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(payload)
+    }),
+  archive: (id: string) =>
+    apiFetch<ApiSuccessResponse<null>>(`/announcements/${id}`, { method: "DELETE" })
 };

@@ -1,12 +1,12 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Edit, LockOpen, Plus, Search, UserCheck, Users, UserX } from "lucide-react";
+import { Edit, KeyRound, LockOpen, Plus, Search, ShieldCheck, UserCheck, Users, UserX } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/hooks/useAuth";
 import { ApiClientError } from "@/services/apiClient";
-import { userApi } from "@/services/endpoints";
+import { officeApi, roleApi, userApi } from "@/services/endpoints";
 import { UserProfile } from "@/types/api";
-import { formatDateTime, formatEnumLabel } from "@/utils/formatters";
+import { formatDateTime } from "@/utils/formatters";
 import { Badge, DemoBadge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -31,13 +31,44 @@ export function UsersPage() {
   const [fullName, setFullName] = useState("");
   const [positionTitle, setPositionTitle] = useState("");
   const [roleId, setRoleId] = useState("");
+  const [assignedOfficeId, setAssignedOfficeId] = useState("");
+  const [additionalRoleIds, setAdditionalRoleIds] = useState<string[]>([]);
   const [password, setPassword] = useState("");
   const [isDemo, setIsDemo] = useState(false);
+
+  const [resetUserTarget, setResetUserTarget] = useState<UserProfile | null>(null);
+  const [resetNewPassword, setResetNewPassword] = useState("");
 
   const rolesQuery = useQuery({
     queryKey: ["users", "roles"],
     queryFn: () => userApi.roles()
   });
+
+  const officesQuery = useQuery({
+    queryKey: ["offices", "dropdown"],
+    queryFn: () => officeApi.list({ limit: 100, isActive: "true" })
+  });
+
+  const assignmentsQuery = useQuery({
+    queryKey: ["users", "assignments"],
+    queryFn: () => roleApi.listUserAssignments()
+  });
+
+  const assignmentMap = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        mfaEnabled: boolean;
+        assignedOfficeId: string | null;
+        assignedOffice: { id: string; officeCode: string; name: string; officeLevel: string } | null;
+        userRoles: Array<{ role: { id: string; name: string; displayName: string } }>;
+      }
+    >();
+    for (const row of assignmentsQuery.data?.data ?? []) {
+      map.set(row.id, row);
+    }
+    return map;
+  }, [assignmentsQuery.data]);
 
   const usersQuery = useQuery({
     queryKey: ["users", "list", { page, search, roleFilter, activeFilter }],
@@ -54,14 +85,19 @@ export function UsersPage() {
   const saveMutation = useMutation({
     mutationFn: async () => {
       if (editing) {
-        return userApi.update(editing.id, {
+        const res = await userApi.update(editing.id, {
           fullName: fullName.trim(),
           positionTitle: positionTitle.trim() || null,
           roleId,
           ...(password ? { password } : {})
         });
+        await roleApi.updateUserAssignments(editing.id, {
+          assignedOfficeId: assignedOfficeId || null,
+          additionalRoleIds
+        });
+        return res;
       }
-      return userApi.create({
+      const created = await userApi.create({
         email: email.trim(),
         username: username.trim(),
         fullName: fullName.trim(),
@@ -70,6 +106,11 @@ export function UsersPage() {
         password,
         isDemo
       });
+      await roleApi.updateUserAssignments(created.data.id, {
+        assignedOfficeId: assignedOfficeId || null,
+        additionalRoleIds
+      });
+      return created;
     },
     onSuccess: (res) => {
       toast.success(res.message);
@@ -106,6 +147,19 @@ export function UsersPage() {
     }
   });
 
+  const resetPwMutation = useMutation({
+    mutationFn: () => userApi.resetPassword(resetUserTarget!.id, resetNewPassword),
+    onSuccess: (res) => {
+      toast.success(res.message);
+      setResetUserTarget(null);
+      setResetNewPassword("");
+      void queryClient.invalidateQueries({ queryKey: ["users"] });
+    },
+    onError: (err) => {
+      toast.error(err instanceof ApiClientError ? err.message : "Failed to reset password");
+    }
+  });
+
   const openCreate = () => {
     setEditing(null);
     setEmail("");
@@ -113,21 +167,32 @@ export function UsersPage() {
     setFullName("");
     setPositionTitle("");
     setRoleId(rolesQuery.data?.data[0]?.id ?? "");
+    setAssignedOfficeId("");
+    setAdditionalRoleIds([]);
     setPassword("");
     setIsDemo(false);
     setModalOpen(true);
   };
 
   const openEdit = (target: UserProfile) => {
+    const info = assignmentMap.get(target.id);
     setEditing(target);
     setEmail(target.email);
     setUsername(target.username);
     setFullName(target.fullName);
     setPositionTitle(target.positionTitle ?? "");
     setRoleId(target.role.id);
+    setAssignedOfficeId(info?.assignedOfficeId ?? "");
+    setAdditionalRoleIds(info?.userRoles.map((ur) => ur.role.id) ?? [target.role.id]);
     setPassword("");
     setIsDemo(target.isDemo);
     setModalOpen(true);
+  };
+
+  const toggleExtraRole = (id: string) => {
+    setAdditionalRoleIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -139,7 +204,7 @@ export function UsersPage() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-slate-600">
-          Manage user accounts, role assignments, and account activation status.
+          Manage user accounts, hierarchical role assignments, office placements, password resets, and activation state.
         </p>
         <Button onClick={openCreate}>
           <Plus className="h-4 w-4" />
@@ -169,10 +234,11 @@ export function UsersPage() {
             }}
           >
             <option value="">All Roles</option>
-            <option value="ADMIN">Admin</option>
-            <option value="DILG_PERSONNEL">DILG Personnel</option>
-            <option value="REVIEWER">Reviewer</option>
-            <option value="VIEWER">Viewer</option>
+            {(rolesQuery.data?.data ?? []).map((r) => (
+              <option key={r.id} value={r.name}>
+                {r.displayName}
+              </option>
+            ))}
           </Select>
           <Select
             value={activeFilter}
@@ -197,7 +263,7 @@ export function UsersPage() {
         </CardHeader>
         <CardContent className="p-0">
           {usersQuery.isLoading ? (
-            <TableSkeleton rows={5} cols={6} />
+            <TableSkeleton rows={5} cols={7} />
           ) : usersQuery.isError ? (
             <div className="p-5">
               <ErrorState
@@ -216,79 +282,109 @@ export function UsersPage() {
                   <TableRow>
                     <TableHead>Full Name</TableHead>
                     <TableHead>Username / Email</TableHead>
-                    <TableHead>Role</TableHead>
-                    <TableHead>Status</TableHead>
+                    <TableHead>Role(s) &amp; Office</TableHead>
+                    <TableHead>Status &amp; MFA</TableHead>
                     <TableHead>Last Login</TableHead>
                     <TableHead className="text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {usersQuery.data.data.map((u) => (
-                    <TableRow key={u.id}>
-                      <TableCell>
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-medium text-slate-900">{u.fullName}</span>
-                          {u.isDemo ? <DemoBadge /> : null}
-                        </div>
-                        <p className="text-xs text-slate-500">{u.positionTitle ?? "—"}</p>
-                      </TableCell>
-                      <TableCell className="text-xs">
-                        <p className="font-mono text-slate-800">{u.username}</p>
-                        <p className="text-slate-500">{u.email}</p>
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant="navy">{formatEnumLabel(u.role.name)}</Badge>
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex flex-wrap items-center gap-1">
-                          <StatusBadge status={u.isActive ? "ACTIVE" : "INACTIVE"} />
-                          {u.lockedUntil && new Date(u.lockedUntil) > new Date() ? (
-                            <Badge variant="danger">Locked</Badge>
-                          ) : null}
-                        </div>
-                      </TableCell>
-                      <TableCell className="text-xs text-slate-500">
-                        {formatDateTime(u.lastLoginAt)}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <div className="flex justify-end gap-1">
-                          {u.lockedUntil && new Date(u.lockedUntil) > new Date() ? (
+                  {usersQuery.data.data.map((u) => {
+                    const info = assignmentMap.get(u.id);
+                    const extraRoles = (info?.userRoles ?? []).filter((ur) => ur.role.id !== u.role.id);
+                    return (
+                      <TableRow key={u.id}>
+                        <TableCell>
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-medium text-slate-900">{u.fullName}</span>
+                            {u.isDemo ? <DemoBadge /> : null}
+                          </div>
+                          <p className="text-xs text-slate-500">{u.positionTitle ?? "—"}</p>
+                        </TableCell>
+                        <TableCell className="text-xs">
+                          <p className="font-mono text-slate-800">{u.username}</p>
+                          <p className="text-slate-500">{u.email}</p>
+                        </TableCell>
+                        <TableCell className="text-xs">
+                          <div className="flex flex-wrap gap-1">
+                            <Badge variant="navy">{u.role.displayName}</Badge>
+                            {extraRoles.map((er) => (
+                              <Badge key={er.role.id} variant="neutral">
+                                +{er.role.displayName}
+                              </Badge>
+                            ))}
+                          </div>
+                          <p className="mt-1 text-[11px] text-slate-500">
+                            {info?.assignedOffice?.name ?? "Provincial Pool"}
+                          </p>
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex flex-wrap items-center gap-1">
+                            <StatusBadge status={u.isActive ? "ACTIVE" : "INACTIVE"} />
+                            {info?.mfaEnabled ? (
+                              <Badge variant="success">
+                                <ShieldCheck className="h-3 w-3" />
+                                MFA
+                              </Badge>
+                            ) : null}
+                            {u.lockedUntil && new Date(u.lockedUntil) > new Date() ? (
+                              <Badge variant="danger">Locked</Badge>
+                            ) : null}
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-xs text-slate-500">
+                          {formatDateTime(u.lastLoginAt)}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <div className="flex justify-end gap-1">
+                            {u.lockedUntil && new Date(u.lockedUntil) > new Date() ? (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => unlockMutation.mutate(u.id)}
+                                title="Clear brute-force lockout"
+                              >
+                                <LockOpen className="h-3.5 w-3.5 text-amber-700" />
+                              </Button>
+                            ) : null}
                             <Button
-                              variant="outline"
+                              variant="ghost"
                               size="sm"
-                              onClick={() => unlockMutation.mutate(u.id)}
-                              title="Clear brute-force lockout"
+                              onClick={() => {
+                                setResetUserTarget(u);
+                                setResetNewPassword("");
+                              }}
+                              title="Reset password"
                             >
-                              <LockOpen className="h-3.5 w-3.5 text-amber-700" />
-                              Unlock
+                              <KeyRound className="h-3.5 w-3.5 text-[#0f2a4a]" />
                             </Button>
-                          ) : null}
-                          <Button variant="ghost" size="sm" onClick={() => openEdit(u)} title="Edit user">
-                            <Edit className="h-3.5 w-3.5" />
-                          </Button>
-                          {u.id !== currentUser?.id ? (
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={() => statusMutation.mutate({ id: u.id, isActive: !u.isActive })}
-                            >
-                              {u.isActive ? (
-                                <>
-                                  <UserX className="h-3.5 w-3.5 text-red-600" />
-                                  Deactivate
-                                </>
-                              ) : (
-                                <>
-                                  <UserCheck className="h-3.5 w-3.5 text-emerald-700" />
-                                  Activate
-                                </>
-                              )}
+                            <Button variant="ghost" size="sm" onClick={() => openEdit(u)} title="Edit user">
+                              <Edit className="h-3.5 w-3.5" />
                             </Button>
-                          ) : null}
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
+                            {u.id !== currentUser?.id ? (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => statusMutation.mutate({ id: u.id, isActive: !u.isActive })}
+                              >
+                                {u.isActive ? (
+                                  <>
+                                    <UserX className="h-3.5 w-3.5 text-red-600" />
+                                    Deactivate
+                                  </>
+                                ) : (
+                                  <>
+                                    <UserCheck className="h-3.5 w-3.5 text-emerald-700" />
+                                    Activate
+                                  </>
+                                )}
+                              </Button>
+                            ) : null}
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
                 </TableBody>
               </Table>
               <PaginationControls meta={usersQuery.data.meta} onPageChange={setPage} />
@@ -297,8 +393,9 @@ export function UsersPage() {
         </CardContent>
       </Card>
 
+      {/* Create / Edit Modal */}
       <Dialog open={modalOpen} onOpenChange={setModalOpen}>
-        <DialogContent>
+        <DialogContent className="max-w-2xl">
           <DialogHeader>
             <DialogTitle>{editing ? "Edit User Account" : "Create User Account"}</DialogTitle>
             <DialogDescription>
@@ -347,7 +444,7 @@ export function UsersPage() {
               />
             </div>
             <div className="space-y-1">
-              <Label htmlFor="u-role">Role</Label>
+              <Label htmlFor="u-role">Primary Role</Label>
               <Select id="u-role" value={roleId} onChange={(e) => setRoleId(e.target.value)} required>
                 {(rolesQuery.data?.data ?? []).map((r) => (
                   <option key={r.id} value={r.id}>
@@ -357,8 +454,40 @@ export function UsersPage() {
               </Select>
             </div>
             <div className="space-y-1 sm:col-span-2">
+              <Label htmlFor="u-office">Assigned DILG Office</Label>
+              <Select
+                id="u-office"
+                value={assignedOfficeId}
+                onChange={(e) => setAssignedOfficeId(e.target.value)}
+              >
+                <option value="">-- Provincial / Regional Pool (Unassigned) --</option>
+                {(officesQuery.data?.data ?? []).map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.name} ({o.officeCode})
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div className="space-y-1.5 sm:col-span-2">
+              <Label>Additional Assigned Roles (Multi-Role RBAC)</Label>
+              <div className="grid max-h-36 grid-cols-2 gap-1.5 overflow-y-auto rounded border border-slate-200 p-2.5 text-xs">
+                {(rolesQuery.data?.data ?? [])
+                  .filter((r) => r.id !== roleId)
+                  .map((r) => (
+                    <label key={r.id} className="flex items-center gap-2 text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={additionalRoleIds.includes(r.id)}
+                        onChange={() => toggleExtraRole(r.id)}
+                      />
+                      <span>{r.displayName}</span>
+                    </label>
+                  ))}
+              </div>
+            </div>
+            <div className="space-y-1 sm:col-span-2">
               <Label htmlFor="u-pass">
-                {editing ? "Reset Password (leave blank to keep existing)" : "Initial Password"}
+                {editing ? "Optional New Password (leave blank to keep existing)" : "Initial Password"}
               </Label>
               <Input
                 id="u-pass"
@@ -385,6 +514,46 @@ export function UsersPage() {
               </Button>
               <Button type="submit" disabled={saveMutation.isPending}>
                 {saveMutation.isPending ? "Saving..." : editing ? "Save Changes" : "Create User"}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dedicated Reset Password Dialog */}
+      <Dialog open={Boolean(resetUserTarget)} onOpenChange={(open) => !open && setResetUserTarget(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Reset User Password</DialogTitle>
+            <DialogDescription>
+              Set a new password for {resetUserTarget?.fullName} (@{resetUserTarget?.username}). All active sessions will be invalidated.
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              resetPwMutation.mutate();
+            }}
+            className="space-y-4"
+          >
+            <div>
+              <Label htmlFor="rst-pw">New Password</Label>
+              <Input
+                id="rst-pw"
+                type="password"
+                required
+                value={resetNewPassword}
+                onChange={(e) => setResetNewPassword(e.target.value)}
+                placeholder="Min 8 chars, upper, lower, digit"
+                className="mt-1"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setResetUserTarget(null)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={resetPwMutation.isPending}>
+                {resetPwMutation.isPending ? "Resetting..." : "Confirm Password Reset"}
               </Button>
             </div>
           </form>

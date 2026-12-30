@@ -1,5 +1,6 @@
 import { NotificationType, Prisma, RoleName } from "@prisma/client";
 import { prisma } from "../config/prisma";
+import { expandAllowedRoles } from "../middleware/auth";
 
 interface NotifyUsersInput {
   userIds: string[];
@@ -56,10 +57,11 @@ export async function notifyRoles({
   tx?: Prisma.TransactionClient;
 }): Promise<void> {
   const db = tx ?? prisma;
+  const expandedRoles = Array.from(expandAllowedRoles(roles));
   const recipients = await db.user.findMany({
     where: {
       isActive: true,
-      role: { name: { in: roles } },
+      role: { name: { in: expandedRoles } },
       ...(excludeUserId ? { id: { not: excludeUserId } } : {})
     },
     select: { id: true }

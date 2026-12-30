@@ -14,6 +14,13 @@ const updateSettingsSchema = z.object({
     .max(20)
     .regex(/^[A-Z0-9-]+$/i, "Tracking prefix must be alphanumeric with hyphens")
     .optional(),
+  assistancePrefix: z
+    .string()
+    .trim()
+    .min(2)
+    .max(20)
+    .regex(/^[A-Z0-9-]+$/i, "Assistance prefix must be alphanumeric with hyphens")
+    .optional(),
   aiConfidenceThreshold: z.coerce.number().min(0.1).max(0.99).optional(),
   aiVerificationNotice: z.string().trim().min(10).max(500).optional()
 });
@@ -37,6 +44,12 @@ settingRouter.put("/", requireRole(RoleName.ADMIN), async (req: Request, res: Re
     updates.push({
       key: "trackingPrefix",
       value: { prefix: data.trackingPrefix.toUpperCase() }
+    });
+  }
+  if (data.assistancePrefix !== undefined) {
+    updates.push({
+      key: "assistancePrefix",
+      value: { prefix: data.assistancePrefix.toUpperCase() }
     });
   }
   if (data.aiConfidenceThreshold !== undefined) {

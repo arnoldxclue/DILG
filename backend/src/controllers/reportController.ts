@@ -252,6 +252,161 @@ export async function getAnalyticsReport(req: Request, res: Response): Promise<R
   return sendSuccess(res, data, "Processing and user activity analytics retrieved");
 }
 
+async function computeAssistanceReport(filters: ReturnType<typeof reportFilterSchema.parse>) {
+  const dateFilter: Prisma.DateTimeFilter = {};
+  if (filters.dateFrom) dateFilter.gte = new Date(filters.dateFrom);
+  if (filters.dateTo) {
+    const end = new Date(filters.dateTo);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(filters.dateTo)) end.setUTCHours(23, 59, 59, 999);
+    dateFilter.lte = end;
+  }
+
+  const requests = await prisma.assistanceRequest.findMany({
+    where: {
+      ...(filters.lguId ? { lguId: filters.lguId } : {}),
+      ...(filters.isDemo !== undefined ? { isDemo: filters.isDemo === "true" } : {}),
+      ...(filters.dateFrom || filters.dateTo ? { createdAt: dateFilter } : {})
+    },
+    include: {
+      lgu: { select: { name: true } },
+      office: { select: { name: true } },
+      submittedBy: { select: { fullName: true } },
+      assignedTo: { select: { fullName: true } },
+      approvedBy: { select: { fullName: true } }
+    },
+    orderBy: { createdAt: "desc" },
+    take: 500
+  });
+
+  return {
+    summary: {
+      totalRequests: requests.length,
+      pendingCount: requests.filter((r) => ["DRAFT", "SUBMITTED", "UNDER_REVIEW", "FOR_COMPLIANCE"].includes(r.status)).length,
+      approvedCount: requests.filter((r) => r.status === "APPROVED").length,
+      completedCount: requests.filter((r) => r.status === "COMPLETED").length,
+      rejectedCount: requests.filter((r) => r.status === "REJECTED").length
+    },
+    records: requests.map((r) => ({
+      id: r.id,
+      referenceNumber: r.referenceNumber,
+      title: r.title,
+      requestType: r.requestType,
+      lguName: r.lgu.name,
+      officeName: r.office?.name ?? "Unassigned",
+      status: r.status,
+      priority: r.priority,
+      submittedBy: r.submittedBy.fullName,
+      assignedTo: r.assignedTo?.fullName ?? "Unassigned",
+      approvedBy: r.approvedBy?.fullName ?? "—",
+      createdAt: r.createdAt,
+      isDemo: r.isDemo
+    }))
+  };
+}
+
+async function computeUsersReport(filters: ReturnType<typeof reportFilterSchema.parse>) {
+  const users = await prisma.user.findMany({
+    where: filters.isDemo !== undefined ? { isDemo: filters.isDemo === "true" } : undefined,
+    include: {
+      role: { select: { name: true, displayName: true } },
+      assignedOffice: { select: { name: true } }
+    },
+    orderBy: { fullName: "asc" }
+  });
+
+  return {
+    summary: {
+      totalUsers: users.length,
+      activeUsers: users.filter((u) => u.isActive).length,
+      inactiveUsers: users.filter((u) => !u.isActive).length,
+      mfaEnabledUsers: users.filter((u) => u.mfaEnabled).length
+    },
+    records: users.map((u) => ({
+      id: u.id,
+      username: u.username,
+      fullName: u.fullName,
+      email: u.email,
+      positionTitle: u.positionTitle ?? "—",
+      roleName: u.role.name,
+      roleDisplayName: u.role.displayName,
+      officeName: u.assignedOffice?.name ?? "Provincial Pool",
+      isActive: u.isActive,
+      mfaEnabled: u.mfaEnabled,
+      lastLoginAt: u.lastLoginAt,
+      createdAt: u.createdAt,
+      isDemo: u.isDemo
+    }))
+  };
+}
+
+async function computeRegionalReport(filters: ReturnType<typeof reportFilterSchema.parse>) {
+  const regions = await prisma.region.findMany({
+    where: filters.isDemo !== undefined ? { isDemo: filters.isDemo === "true" } : undefined,
+    include: {
+      _count: { select: { provinces: true, offices: true } },
+      lgus: {
+        where: { deletedAt: null },
+        select: {
+          id: true,
+          _count: {
+            select: {
+              documents: { where: { deletedAt: null } },
+              assistanceRequests: true
+            }
+          },
+          assistanceRequests: {
+            where: { status: { in: ["APPROVED", "COMPLETED"] } },
+            select: { id: true }
+          }
+        }
+      }
+    },
+    orderBy: { name: "asc" }
+  });
+
+  const records = regions.map((reg) => ({
+    id: reg.id,
+    regionCode: reg.code,
+    regionName: reg.name,
+    provinceCount: reg._count.provinces,
+    officeCount: reg._count.offices,
+    lguCount: reg.lgus.length,
+    documentCount: reg.lgus.reduce((sum, l) => sum + l._count.documents, 0),
+    assistanceCount: reg.lgus.reduce((sum, l) => sum + l._count.assistanceRequests, 0),
+    approvedAssistanceCount: reg.lgus.reduce((sum, l) => sum + l.assistanceRequests.length, 0),
+    isDemo: reg.isDemo
+  }));
+
+  return {
+    summary: {
+      totalRegions: records.length,
+      totalOffices: records.reduce((s, r) => s + r.officeCount, 0),
+      totalLgus: records.reduce((s, r) => s + r.lguCount, 0),
+      totalDocuments: records.reduce((s, r) => s + r.documentCount, 0),
+      totalAssistanceRequests: records.reduce((s, r) => s + r.assistanceCount, 0)
+    },
+    records
+  };
+}
+
+export async function getAssistanceReport(req: Request, res: Response): Promise<Response> {
+  const filters = reportFilterSchema.parse(req.query);
+  const data = await computeAssistanceReport(filters);
+  return sendSuccess(res, data, "Assistance request report generated");
+}
+
+export async function getUsersReport(req: Request, res: Response): Promise<Response> {
+  const filters = reportFilterSchema.parse(req.query);
+  const data = await computeUsersReport(filters);
+  return sendSuccess(res, data, "User registration report generated");
+}
+
+export async function getRegionalReport(req: Request, res: Response): Promise<Response> {
+  const filters = reportFilterSchema.parse(req.query);
+  const data = await computeRegionalReport(filters);
+  return sendSuccess(res, data, "Regional performance report generated");
+}
+
 export async function exportPdfReport(req: Request, res: Response): Promise<void> {
   const filters = reportFilterSchema.parse(req.query);
   const generatedAt = new Date().toISOString();
@@ -331,6 +486,60 @@ export async function exportPdfReport(req: Request, res: Response): Promise<void
         .text(
           `${row.lguName} | ${row.requirementCode}: ${row.requirementTitle} | Due: ${row.dueDate.toISOString().slice(0, 10)} | Status: ${row.currentStatus}${row.linkedTrackingNumber ? ` (${row.linkedTrackingNumber})` : ""}`
         )
+        .moveDown(0.25);
+    }
+  } else if (filters.reportType === "assistance") {
+    const report = await computeAssistanceReport(filters);
+    pdf
+      .fontSize(12)
+      .text("Assistance Request Summary", { underline: true })
+      .fontSize(10)
+      .text(
+        `Total: ${report.summary.totalRequests} | Pending: ${report.summary.pendingCount} | Approved: ${report.summary.approvedCount} | Completed: ${report.summary.completedCount} | Rejected: ${report.summary.rejectedCount}`
+      )
+      .moveDown(0.8);
+
+    pdf.fontSize(12).text("Assistance Requests", { underline: true }).moveDown(0.4);
+    for (const row of report.records.slice(0, 80)) {
+      pdf
+        .fontSize(9)
+        .text(`${row.referenceNumber} ${row.isDemo ? "[DEMO]" : ""} — ${row.title} | LGU: ${row.lguName} | Status: ${row.status} | Priority: ${row.priority}`)
+        .moveDown(0.25);
+    }
+  } else if (filters.reportType === "users") {
+    const report = await computeUsersReport(filters);
+    pdf
+      .fontSize(12)
+      .text("User Registration Summary", { underline: true })
+      .fontSize(10)
+      .text(
+        `Total Users: ${report.summary.totalUsers} | Active: ${report.summary.activeUsers} | Inactive: ${report.summary.inactiveUsers} | MFA Enabled: ${report.summary.mfaEnabledUsers}`
+      )
+      .moveDown(0.8);
+
+    pdf.fontSize(12).text("Registered Accounts", { underline: true }).moveDown(0.4);
+    for (const row of report.records.slice(0, 80)) {
+      pdf
+        .fontSize(9)
+        .text(`${row.fullName} (@${row.username}) | Role: ${row.roleDisplayName} | Office: ${row.officeName} | Status: ${row.isActive ? "ACTIVE" : "INACTIVE"}`)
+        .moveDown(0.25);
+    }
+  } else if (filters.reportType === "regional") {
+    const report = await computeRegionalReport(filters);
+    pdf
+      .fontSize(12)
+      .text("Regional Performance Summary", { underline: true })
+      .fontSize(10)
+      .text(
+        `Regions: ${report.summary.totalRegions} | Offices: ${report.summary.totalOffices} | LGUs: ${report.summary.totalLgus} | Documents: ${report.summary.totalDocuments} | Assistance: ${report.summary.totalAssistanceRequests}`
+      )
+      .moveDown(0.8);
+
+    pdf.fontSize(12).text("Regional Breakdown", { underline: true }).moveDown(0.4);
+    for (const row of report.records) {
+      pdf
+        .fontSize(9)
+        .text(`${row.regionName} (${row.regionCode}) — Offices: ${row.officeCount} | LGUs: ${row.lguCount} | Docs: ${row.documentCount} | Assistance: ${row.assistanceCount} (Approved/Done: ${row.approvedAssistanceCount})`)
         .moveDown(0.25);
     }
   } else {
@@ -440,6 +649,82 @@ export async function exportExcelReport(req: Request, res: Response): Promise<vo
         linkedTrackingNumber: r.linkedTrackingNumber ?? "—",
         isDemo: r.isDemo ? "[DEMO]" : "Official"
       });
+    }
+  } else if (filters.reportType === "assistance") {
+    const report = await computeAssistanceReport(filters);
+    summarySheet.addRow([]);
+    summarySheet.addRow(["Total Requests", report.summary.totalRequests]);
+    summarySheet.addRow(["Pending", report.summary.pendingCount]);
+    summarySheet.addRow(["Approved", report.summary.approvedCount]);
+    summarySheet.addRow(["Completed", report.summary.completedCount]);
+
+    const sheet = workbook.addWorksheet("Assistance Requests");
+    sheet.columns = [
+      { header: "Reference #", key: "referenceNumber", width: 22 },
+      { header: "Title", key: "title", width: 38 },
+      { header: "Type", key: "requestType", width: 22 },
+      { header: "LGU", key: "lguName", width: 28 },
+      { header: "Office", key: "officeName", width: 26 },
+      { header: "Status", key: "status", width: 16 },
+      { header: "Priority", key: "priority", width: 12 },
+      { header: "Assigned To", key: "assignedTo", width: 24 },
+      { header: "Demo", key: "isDemo", width: 10 }
+    ];
+    sheet.getRow(1).font = { bold: true, color: { argb: "FFFFFFFF" } };
+    sheet.getRow(1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF0F2A4A" } };
+    for (const r of report.records) {
+      sheet.addRow({ ...r, isDemo: r.isDemo ? "[DEMO]" : "Official" });
+    }
+  } else if (filters.reportType === "users") {
+    const report = await computeUsersReport(filters);
+    summarySheet.addRow([]);
+    summarySheet.addRow(["Total Users", report.summary.totalUsers]);
+    summarySheet.addRow(["Active Users", report.summary.activeUsers]);
+    summarySheet.addRow(["MFA Enabled", report.summary.mfaEnabledUsers]);
+
+    const sheet = workbook.addWorksheet("Users");
+    sheet.columns = [
+      { header: "Username", key: "username", width: 20 },
+      { header: "Full Name", key: "fullName", width: 28 },
+      { header: "Email", key: "email", width: 30 },
+      { header: "Role", key: "roleDisplayName", width: 24 },
+      { header: "Office", key: "officeName", width: 28 },
+      { header: "Active", key: "activeLabel", width: 12 },
+      { header: "MFA", key: "mfaLabel", width: 12 },
+      { header: "Demo", key: "isDemo", width: 10 }
+    ];
+    sheet.getRow(1).font = { bold: true, color: { argb: "FFFFFFFF" } };
+    sheet.getRow(1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF0F2A4A" } };
+    for (const u of report.records) {
+      sheet.addRow({
+        ...u,
+        activeLabel: u.isActive ? "Active" : "Inactive",
+        mfaLabel: u.mfaEnabled ? "Enabled" : "Off",
+        isDemo: u.isDemo ? "[DEMO]" : "Official"
+      });
+    }
+  } else if (filters.reportType === "regional") {
+    const report = await computeRegionalReport(filters);
+    summarySheet.addRow([]);
+    summarySheet.addRow(["Total Regions", report.summary.totalRegions]);
+    summarySheet.addRow(["Total Offices", report.summary.totalOffices]);
+    summarySheet.addRow(["Total LGUs", report.summary.totalLgus]);
+
+    const sheet = workbook.addWorksheet("Regional Performance");
+    sheet.columns = [
+      { header: "Region Code", key: "regionCode", width: 18 },
+      { header: "Region Name", key: "regionName", width: 34 },
+      { header: "Provinces", key: "provinceCount", width: 12 },
+      { header: "Offices", key: "officeCount", width: 12 },
+      { header: "LGUs", key: "lguCount", width: 12 },
+      { header: "Documents", key: "documentCount", width: 14 },
+      { header: "Assistance Requests", key: "assistanceCount", width: 20 },
+      { header: "Approved / Completed", key: "approvedAssistanceCount", width: 22 }
+    ];
+    sheet.getRow(1).font = { bold: true, color: { argb: "FFFFFFFF" } };
+    sheet.getRow(1).fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF0F2A4A" } };
+    for (const r of report.records) {
+      sheet.addRow(r);
     }
   } else {
     const report = await computeAnalyticsReport(filters);

@@ -18,7 +18,8 @@ Executed with live PostgreSQL 17 and live FastAPI AI Service (`http://127.0.0.1:
 | `tests/ai-routes.test.ts` | 1 | **Passed** | Live backend -> FastAPI `POST /api/ai/documents/:id/process`, `POST /api/ai/documents/:id/retry` (`attemptNumber: 2`), `403` RBAC on verification by `DILG_PERSONNEL`, `200` `VERIFIED` save by `REVIEWER` |
 | `tests/phase7-routes.test.ts` | 2 | **Passed** | Requirement creation & LGU assignment, `403` blocking direct `ACCEPTED` submission by `DILG_PERSONNEL`, `SUBMITTED` recording, `REVIEWER` `ACCEPTED` decision syncing linked submission status, JSON reports, valid `%PDF-` export, and valid `.xlsx` (`PK` OOXML) export |
 | `tests/advanced-features.test.ts` | 3 | **Passed** | 5-attempt brute-force lockout (`423`) & admin unlock, duplicate SHA-256 detection, file revision upload (`v2`) & v1 download, live SHA-256 disk integrity check, batch AI processing + per-page OCR telemetry, PostgreSQL full-text OCR search (`ts_headline`), AI metrics, compliance matrix heatmap, and deadline scanner |
-| **Total** | **13** | **13 / 13 Passed** | **5 / 5 Test Files Passed** (`npx tsc --noEmit` also passed with 0 errors) |
+| `tests/institutional-modules.test.ts` | 4 | **Passed** | TOTP MFA enrollment/verify/login challenge/disable & login history, admin password reset, Super Admin RBAC permission guard, 4-tier Geographic Hierarchy & DILG Offices CRUD + LGU linkage, Assistance Request full workflow (`DRAFT` -> `SUBMITTED` -> `UNDER_REVIEW` -> `APPROVED` -> `COMPLETED`) with `ENCODER` approval block (`403`) & history timeline, Announcements, Dashboard expanded metrics, and PDF/Excel Assistance/User/Regional reports |
+| **Total** | **17** | **17 / 17 Passed** | **6 / 6 Test Files Passed** (`tsc --noEmit` also passed with 0 errors) |
 
 ### B. Python AI & OCR Microservice (`ai-service/tests/test_ai_pipeline.py`, Pytest)
 | Test Case | Result | Verified Coverage |
@@ -30,7 +31,7 @@ Executed with live PostgreSQL 17 and live FastAPI AI Service (`http://127.0.0.1:
 
 ### C. Frontend Static Typecheck & Production Build (`frontend/`)
 - `npm run typecheck` (`tsc --noEmit`): **Passed (0 errors)**
-- `npm run build` (`tsc -b && vite build`): **Passed** (`2,983` modules transformed with lazy route code-splitting; entry chunk `450.18 kB`, `0` chunk-size warnings)
+- `npm run build` (`tsc -b && vite build`): **Passed** (`2,988` modules transformed with lazy route code-splitting across 16 routes)
 
 ---
 
@@ -51,4 +52,4 @@ Executed with live PostgreSQL 17 and live FastAPI AI Service (`http://127.0.0.1:
 1. **Misclassification & Low-Confidence Calibration:** In Transformer mode, the generic transmittal PNG (`Other`) was predicted as `Resolution` with `18.26%` confidence (`is_low_confidence = true`), and 6 of 8 predictions under 8-way softmax (`multi_label=False`) fell below the `0.65` threshold (`36.3%`–`60.2%`), triggering mandatory low-confidence human review warnings rather than overconfident auto-acceptance.
 2. **Unreadable / Blank Document Handling (`blank_scan.png`):** Correctly returned `ocr_status: "FAILED"`, `summary_text: "Not found in document."`, and explicit warning `"Image OCR produced minimal or no readable text (possible blank/very low-quality scan)."`
 3. **Low-Confidence Short Text (`ambiguous_short.pdf`):** Correctly produced `confidence: 0.1583`, `is_low_confidence: true`, and `important_observations: "Not found in document."`.
-4. **Concurrency Fix Verified During Testing:** Parallel test execution detected a concurrent transaction tracking-number collision (`409`); resolved using PostgreSQL `pg_advisory_xact_lock` in `generateTrackingNumber`, verified across concurrent Vitest suites (`10/10` passing).
+4. **Concurrency Fix Verified During Testing:** Parallel test execution detected a concurrent transaction tracking-number collision (`409`); resolved using PostgreSQL `pg_advisory_xact_lock` in `generateTrackingNumber`, verified across concurrent Vitest suites.

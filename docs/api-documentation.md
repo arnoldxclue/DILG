@@ -13,113 +13,111 @@ All JSON responses follow a standard envelope:
   "meta": { "page": 1, "limit": 20, "total": 1, "totalPages": 1 }
 }
 ```
-Errors return `{ "success": false, "code": "...", "message": "...", "details": [...] }` with standard HTTP codes (`400`, `401`, `403`, `404`, `409`, `413`, `429`, `500`, `503`).
+Errors return `{ "success": false, "code": "...", "message": "...", "details": [...] }` with standard HTTP codes (`400`, `401`, `403`, `404`, `409`, `413`, `423`, `429`, `500`, `503`).
 
 ---
 
-## 1. Health & Auth
+## 1. Health, Auth, MFA & Login History
 
 | Method | Endpoint | Access | Purpose |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/health` | Public | Verifies Express service and PostgreSQL connectivity |
-| `POST` | `/api/auth/login` | Public (rate-limited) | Authenticates via email/username + Argon2id password |
+| `POST` | `/api/auth/login` | Public (rate-limited) | Authenticates via email/username + Argon2id password; returns `{ mfaRequired: true }` when TOTP MFA is active until `totpCode` is submitted |
 | `POST` | `/api/auth/logout` | Authenticated | Increments `tokenVersion` to invalidate issued JWTs |
-| `GET` | `/api/auth/me` | Authenticated | Returns active user profile, role, and permissions |
+| `GET` | `/api/auth/me` | Authenticated | Returns active user profile, assigned office, roles, and resolved permission codes |
 | `POST` | `/api/auth/change-password` | Authenticated | Validates current password, updates hash, rotates JWT |
 | `PUT` | `/api/auth/profile` | Authenticated | Updates current user `fullName` and `positionTitle` |
+| `POST` | `/api/auth/mfa/setup` | Authenticated | Generates RFC 6238 Base32 secret & `otpauth://` provisioning URI |
+| `POST` | `/api/auth/mfa/verify` | Authenticated | Confirms 6-digit authenticator code and enables MFA on account |
+| `POST` | `/api/auth/mfa/disable` | Authenticated | Verifies password/code and disables MFA on account |
+| `GET` | `/api/auth/login-history` | Authenticated (`scope=all` Admin/Audit) | Paginated sign-in attempts, MFA usage, IP, and failure reasons |
 
 ## 2. Dashboard
 
 | Method | Endpoint | Access | Query Filters |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/dashboard/summary` | Authenticated | `dateFrom`, `dateTo`, `lguId`, `categoryId`, `isDemo` |
+| `GET` | `/api/dashboard/summary` | Authenticated | `dateFrom`, `dateTo`, `lguId`, `categoryId`, `isDemo`; returns KPIs (users, LGUs, offices, documents, assistance requests), monthly trends, regional performance, pending approvals, latest announcements, and recent activities |
 | `GET` | `/api/dashboard/document-statistics` | Authenticated | Same as above |
 | `GET` | `/api/dashboard/submission-statistics` | Authenticated | `lguId`, `isDemo` |
 
-## 3. LGU Management
+## 3. Roles, Permissions, Geography & Offices
 
 | Method | Endpoint | Access | Purpose |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/lgus` | Authenticated | Paginated LGU directory (`contactEmail`/`contactPhone` omitted for `VIEWER`) |
-| `GET` | `/api/lgus/:id` | Authenticated | LGU profile, submitted documents, assigned requirements, and history |
-| `POST` | `/api/lgus` | `ADMIN` | Register a new LGU |
-| `PUT` | `/api/lgus/:id` | `ADMIN` | Update LGU information |
-| `DELETE` | `/api/lgus/:id` | `ADMIN` | Soft-archive LGU (`deletedAt`, `INACTIVE`) |
+| `GET` | `/api/roles` & `/api/roles/permissions` | `roles.view` / `users.view` | Lists institutional roles, permission counts, and full permission catalog |
+| `PUT` | `/api/roles/:id/permissions` | `roles.manage` | Replaces role-permission assignments transactionally (`SUPER_ADMINISTRATOR` preserves `roles.manage`) |
+| `GET` | `/api/roles/users/assignments` | `users.view` / `roles.view` | Lists user office assignments and multi-role bindings |
+| `PUT` | `/api/roles/users/:id/assignments` | `users.manage` / `roles.manage` | Updates user `assignedOfficeId` and `additionalRoleIds` |
+| `GET` | `/api/geography/tree` | Authenticated | Cascading Regions -> Provinces -> Cities/Municipalities -> Barangays tree |
+| `GET/POST` | `/api/geography/regions`, `/provinces`, `/cities-municipalities`, `/barangays` | Authenticated (`POST` `geography.manage`) | Browse and maintain Philippine geographic directory hierarchy |
+| `GET` | `/api/offices` & `/api/offices/:id` | Authenticated | Search and inspect Regional, Provincial, and City/Municipal DILG offices |
+| `POST/PUT/DELETE` | `/api/offices` & `/api/offices/:id` | `offices.manage` | Register, update, or deactivate institutional office records |
 
-## 4. Document Categories & Settings
+## 4. LGU Management
+
+| Method | Endpoint | Access | Purpose |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/lgus` | Authenticated | Paginated LGU directory filterable by `municipality`, `regionId`, `provinceId`, `assignedOfficeId`, `status`, `isDemo` (`contactEmail`/`contactPhone` masked for Read-Only/Viewer) |
+| `GET` | `/api/lgus/:id` | Authenticated | LGU profile, hierarchy links, assigned office, submitted documents, requirements, and history |
+| `POST` | `/api/lgus` | Admin Tier | Register a new LGU with classification, hierarchy IDs, and office link |
+| `PUT` | `/api/lgus/:id` | Admin Tier | Update LGU information |
+| `DELETE` | `/api/lgus/:id` | Admin Tier | Soft-archive LGU (`deletedAt`, `INACTIVE`) |
+
+## 5. Assistance Request Management
+
+| Method | Endpoint | Access | Purpose |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/assistance-requests` | Authenticated | Paginated queue filterable by `status`, `priority`, `lguId`, `officeId`, `assignedToId`, `isDemo`, `search` |
+| `GET` | `/api/assistance-requests/:id` | Authenticated | Full request metadata, linked supporting documents, and chronological activity timeline |
+| `POST` | `/api/assistance-requests` | `assistance.create` | Creates Draft or Submitted request with auto-generated `referenceNumber` (`DILG-AR-YYYY-NNNN` / `DEMO-AR-...`) |
+| `PUT` | `/api/assistance-requests/:id` | `assistance.create` / `assistance.review` | Edits request fields while not finalized |
+| `POST` | `/api/assistance-requests/:id/submit` | `assistance.create` | Transitions `DRAFT` or `FOR_COMPLIANCE` -> `SUBMITTED` |
+| `POST` | `/api/assistance-requests/:id/assign` | `assistance.assign` | Assigns processing personnel and transitions `SUBMITTED` -> `UNDER_REVIEW` |
+| `POST` | `/api/assistance-requests/:id/status` | `assistance.review` (`assistance.approve` for `APPROVED`/`REJECTED`/`COMPLETED`) | Updates workflow status with remarks and recommendations, recording immutable timeline entries |
+| `POST/DELETE` | `/api/assistance-requests/:id/documents` | `assistance.create` | Attaches or unlinks supporting repository documents (`request_documents`) |
+
+## 6. Communications & Announcements
+
+| Method | Endpoint | Access | Purpose |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/announcements` | Authenticated | Pinned-first bulletin list filterable by category, priority, target region, and active status |
+| `POST/PUT/DELETE` | `/api/announcements` & `/:id` | `communications.manage` | Publish advisories (notifies active users), pin/unpin, or archive bulletins |
+
+## 7. Document Categories & Settings
 
 | Method | Endpoint | Access | Purpose |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/categories` | Authenticated | List active/all document categories |
-| `POST` | `/api/categories` | `ADMIN` | Create classification category & keyword cues |
-| `PUT` | `/api/categories/:id` | `ADMIN` | Update category |
-| `DELETE` | `/api/categories/:id` | `ADMIN` | Delete or deactivate if referenced by documents |
+| `POST/PUT/DELETE` | `/api/categories` & `/:id` | Admin Tier | Manage classification categories & keyword cues |
 | `GET` | `/api/settings` | Authenticated | Retrieve runtime governance settings |
-| `PUT` | `/api/settings` | `ADMIN` | Update `trackingPrefix`, `aiConfidenceThreshold`, `aiVerificationNotice` |
+| `PUT` | `/api/settings` | Admin Tier | Update `trackingPrefix`, `assistancePrefix`, `aiConfidenceThreshold`, `aiVerificationNotice` |
 
-## 5. Document Management
-
-| Method | Endpoint | Access | Purpose |
-| :--- | :--- | :--- | :--- |
-| `GET` | `/api/documents` | Authenticated | Search & filter documents (`lguId`, `categoryId`, `processingStatus`, `reviewStatus`, `dateFrom`, `dateTo`, `includeArchived`, `isDemo`) |
-| `GET` | `/api/documents/search/content` | Authenticated | PostgreSQL full-text OCR search (`?q=...`) with ranked `ts_headline` snippets |
-| `POST` | `/api/documents/upload` | `ADMIN`, `DILG_PERSONNEL` | Multipart upload (`file`, max 25 MB, PDF/DOCX/JPG/PNG magic-byte verified, returns duplicate SHA-256 warning if matched) |
-| `GET` | `/api/documents/:id` | Authenticated | Full document metadata, latest analyses, jobs, reviews |
-| `PUT` | `/api/documents/:id` | `ADMIN`, `DILG_PERSONNEL` | Edit metadata and append `document_versions` snapshot |
-| `POST` | `/api/documents/:id/versions` | `ADMIN`, `DILG_PERSONNEL` | Upload revised physical file version (`vNext`), preserving older versions |
-| `GET` | `/api/documents/:id/versions/:versionNumber/download` | `ADMIN`, `DILG_PERSONNEL`, `REVIEWER` | Download specific historical file version |
-| `GET` | `/api/documents/:id/verify-integrity` | Authenticated | Live SHA-256 disk-vs-DB checksum integrity check (audit logged) |
-| `DELETE` | `/api/documents/:id` | `ADMIN` (delete), `ADMIN`/`DILG_PERSONNEL` (`?mode=archive`) | Archive or soft-delete document |
-| `GET` | `/api/documents/:id/download` | `ADMIN`, `DILG_PERSONNEL`, `REVIEWER` | Protected binary download (`?inline=1` for preview). Blocked (`403`) for `VIEWER` |
-| `GET` | `/api/documents/:id/history` | Authenticated | Combined timeline of versions, AI jobs, analyses, reviews, and audit logs |
-
-## 6. AI Document Intelligence
+## 8. Document Management & AI Intelligence
 
 | Method | Endpoint | Access | Purpose |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/ai/health` | Authenticated | Checks FastAPI AI/OCR microservice health |
-| `GET` | `/api/ai/metrics` | Authenticated | Live human-agreement rate, correction pairs, avg OCR confidence, and latency |
-| `POST` | `/api/ai/batch/process` | `ADMIN`, `DILG_PERSONNEL` | Batch processes up to 10 `PENDING`/`FAILED` or selected documents |
-| `POST` | `/api/ai/documents/:id/process` | `ADMIN`, `DILG_PERSONNEL` | Runs OCR, classification, metadata extraction, and grounded summary via FastAPI |
-| `GET` | `/api/ai/documents/:id/analysis` | Authenticated | Retrieves analysis versions and job attempts |
-| `POST` | `/api/ai/documents/:id/retry` | `ADMIN`, `DILG_PERSONNEL` | Re-runs AI analysis linked to prior job |
-| `PUT` | `/api/ai/analyses/:id/verify` | `ADMIN`, `REVIEWER` | Marks AI result `VERIFIED`, `CORRECTED`, or `REJECTED` |
+| `GET` | `/api/documents` & `/search/content` | Authenticated | Search & filter documents or run PostgreSQL full-text OCR search (`?q=...`) |
+| `POST` | `/api/documents/upload` & `/:id/versions` | Admin, DILG Personnel, Encoder | Multipart upload (PDF/DOCX/JPG/PNG magic-byte verified, SHA-256 deduplication check) |
+| `GET/PUT/DELETE` | `/api/documents/:id` & `/:id/download` & `/:id/history` & `/:id/verify-integrity` | Role-scoped | Metadata, protected download (blocked for Read-Only/Viewer), history, checksum verification |
+| `GET/POST/PUT` | `/api/ai/health`, `/metrics`, `/batch/process`, `/documents/:id/process`, `/analysis`, `/retry`, `/analyses/:id/verify` | Role-scoped | OCR extraction, classification, grounded summary, retry queue, human verification |
 
 ### Python AI Microservice Internal Contract (`http://127.0.0.1:8001`)
 - `GET /health` — Reports Tesseract, PyMuPDF, OpenCV, and Transformers availability.
-- `POST /api/v1/analyze` (Header: `X-Internal-Service-Key`) — Accepts `document_id`, `file_path`, `mime_type`, `categories`, `confidence_threshold`; returns `ocr_status`, `extraction_method`, `page_details` (per-page OCR telemetry), `extracted_text`, `predicted_category_id`, `confidence_score`, `is_low_confidence`, `supporting_evidence`, `structured_summary`, `extracted_metadata`, `model_identifier`, `processing_duration_ms`.
+- `POST /api/v1/analyze` (Header: `X-Internal-Service-Key`) — Accepts `document_id`, `file_path`, `mime_type`, `categories`, `confidence_threshold`.
 
-## 7. Compliance Monitoring, Reviews & Reports
-
-| Method | Endpoint | Access | Purpose |
-| :--- | :--- | :--- | :--- |
-| `GET` | `/api/requirements` | Authenticated | List configurable submission requirements and LGU stats |
-| `GET` | `/api/requirements/matrix` | Authenticated | LGU × Requirement status matrix heatmap & completion rates |
-| `POST` | `/api/requirements/check-deadlines` | `ADMIN`, `DILG_PERSONNEL` | Scans upcoming/overdue missing submissions and dispatches idempotent alerts |
-| `POST` | `/api/requirements` | `ADMIN` | Create requirement & assign LGUs |
-| `PUT` | `/api/requirements/:id` | `ADMIN` | Update requirement or add LGU assignments |
-| `DELETE` | `/api/requirements/:id` | `ADMIN` | Soft-archive requirement |
-| `GET` | `/api/submissions` | Authenticated | List LGU-requirement assignments, deadlines, and submission statuses |
-| `POST` | `/api/submissions` | `ADMIN`, `DILG_PERSONNEL` | Record submission & link uploaded document |
-| `PUT` | `/api/submissions/:id/status` | `ADMIN`, `REVIEWER`, `DILG_PERSONNEL` | Transition status (`ACCEPTED`/`REVIEWED`/`NEEDS_REVISION` restricted to `ADMIN`/`REVIEWER`) |
-| `GET` | `/api/reviews` | Authenticated | List review queue (`?queueOnly=true`) or review history |
-| `POST` | `/api/reviews` | `ADMIN`, `REVIEWER` | Submit human review decision, metadata edits, AI verification, and remarks |
-| `PUT` | `/api/reviews/:id` | `ADMIN`, `REVIEWER` | Update review remarks/status |
-| `GET` | `/api/reports/documents` | Authenticated | Filtered documents report distinguishing verified vs unverified & demo records |
-| `GET` | `/api/reports/submissions` | Authenticated | Filtered LGU submissions & missing requirements report |
-| `GET` | `/api/reports/analytics` | Authenticated | AI processing metrics and user activity summary |
-| `GET` | `/api/reports/export/pdf` | Authenticated | Downloads filtered PDF report via PDFKit |
-| `GET` | `/api/reports/export/excel` | Authenticated | Downloads filtered `.xlsx` workbook via ExcelJS |
-
-## 8. Users, Notifications & Audit Logs
+## 9. Compliance Monitoring, Reviews & Reports
 
 | Method | Endpoint | Access | Purpose |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/users` & `/api/users/roles` | `ADMIN` | List accounts and role definitions |
-| `POST` | `/api/users` | `ADMIN` | Create user with Argon2id password |
-| `PUT` | `/api/users/:id` | `ADMIN` | Update user profile, role, or reset password |
-| `PUT` | `/api/users/:id/status` | `ADMIN` | Activate/deactivate account |
-| `POST` | `/api/users/:id/unlock` | `ADMIN` | Clear brute-force failed-login lockout |
-| `GET` | `/api/notifications` | Authenticated | List current user notifications & unread count |
-| `PUT` | `/api/notifications/:id/read` & `/read-all` | Authenticated | Mark notification(s) as read |
-| `GET` | `/api/audit-logs` | `ADMIN` | Read-only security & activity trail (no modification/deletion routes) |
+| `GET/POST/PUT/DELETE` | `/api/requirements` & `/matrix` & `/check-deadlines` | Role-scoped | Configurable checklists, LGU heatmap matrix, and deadline alerts |
+| `GET/POST/PUT` | `/api/submissions` & `/api/reviews` | Role-scoped | Record submissions and perform reviewer decisions |
+| `GET` | `/api/reports/documents`, `/submissions`, `/assistance`, `/users`, `/regional`, `/analytics` | Authenticated | Live database report datasets across all institutional entities |
+| `GET` | `/api/reports/export/pdf` & `/export/excel` | Authenticated | Generates GovPH-style PDF (`PDFKit`) or `.xlsx` (`ExcelJS`) export for any `reportType` |
+
+## 10. Users, Notifications & Audit Logs
+
+| Method | Endpoint | Access | Purpose |
+| :--- | :--- | :--- | :--- |
+| `GET/POST/PUT` | `/api/users`, `/api/users/roles`, `/api/users/:id/status`, `/unlock`, `/reset-password` | Admin Tier | User lifecycle, password resets, status updates, and brute-force lockout recovery |
+| `GET/PUT` | `/api/notifications`, `/:id/read`, `/read-all` | Authenticated | Notification inbox & header badge count |
+| `GET` | `/api/audit-logs` | Admin Tier | Read-only security & activity trail (no modification/deletion routes) |

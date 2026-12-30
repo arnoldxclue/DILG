@@ -249,3 +249,38 @@ export async function unlockUser(req: Request, res: Response): Promise<Response>
 
   return sendSuccess(res, updated, "User lockout cleared successfully");
 }
+
+export async function resetUserPassword(req: Request, res: Response): Promise<Response> {
+  const { id } = uuidParamSchema.parse(req.params);
+  const { newPassword } = updateUserSchema.pick({ password: true }).extend({
+    newPassword: updateUserSchema.shape.password.unwrap()
+  }).parse(req.body);
+
+  const target = await prisma.user.findUnique({ where: { id } });
+  if (!target) {
+    throw notFoundError("User not found");
+  }
+
+  const passwordHash = await argon2.hash(newPassword, { type: argon2.argon2id });
+  const updated = await prisma.user.update({
+    where: { id },
+    data: {
+      passwordHash,
+      tokenVersion: { increment: 1 },
+      failedLoginAttempts: 0,
+      lockedUntil: null
+    },
+    select: userPublicSelect
+  });
+
+  await recordAuditLog({
+    userId: req.user!.id,
+    action: "USER_PASSWORD_RESET",
+    entityType: "user",
+    entityId: id,
+    details: { username: updated.username },
+    req
+  });
+
+  return sendSuccess(res, updated, "User password reset and existing sessions invalidated");
+}

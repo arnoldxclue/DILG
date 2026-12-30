@@ -80,5 +80,7 @@ export const reportFilterSchema = z.object({
   lguId: z.string().uuid().optional(),
   categoryId: z.string().uuid().optional(),
   isDemo: z.enum(["true", "false"]).optional(),
-  reportType: z.enum(["documents", "submissions", "analytics"]).default("documents")
+  reportType: z
+    .enum(["documents", "submissions", "analytics", "assistance", "users", "regional"])
+    .default("documents")
 });

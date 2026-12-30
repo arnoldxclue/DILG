@@ -1,34 +1,41 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { KeyRound, Plus, Settings, Tags, Trash2, User } from "lucide-react";
+import { History, KeyRound, Plus, Settings, ShieldCheck, ShieldOff, Tags, Trash2, User } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/hooks/useAuth";
 import { ApiClientError, setStoredToken } from "@/services/apiClient";
 import { authApi, categoryApi, settingsApi } from "@/services/endpoints";
-import { Badge } from "@/components/ui/badge";
+import { Badge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label, Textarea } from "@/components/ui/input";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { formatDateTime } from "@/utils/formatters";
 
 export function SettingsPage() {
   const { user, refreshUser, hasRole } = useAuth();
   const isAdmin = hasRole("ADMIN");
   const queryClient = useQueryClient();
 
-  // Profile form
   const [fullName, setFullName] = useState(user?.fullName ?? "");
   const [positionTitle, setPositionTitle] = useState(user?.positionTitle ?? "");
 
-  // Password form
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
 
-  // System settings (Admin)
+  // MFA Setup State
+  const [mfaSetup, setMfaSetup] = useState<{ secret: string; otpauthUri: string } | null>(null);
+  const [mfaVerifyCode, setMfaVerifyCode] = useState("");
+  const [disablePw, setDisablePw] = useState("");
+  const [disableCode, setDisableCode] = useState("");
+
+  // System Settings (Admin)
   const [trackingPrefix, setTrackingPrefix] = useState("DILG-ILO");
+  const [assistancePrefix, setAssistancePrefix] = useState("DILG-AR");
   const [confidenceThreshold, setConfidenceThreshold] = useState("0.65");
   const [verificationNotice, setVerificationNotice] = useState("");
 
-  // Category creation (Admin)
+  // Category Creation (Admin)
   const [catCode, setCatCode] = useState("");
   const [catName, setCatName] = useState("");
   const [catKeywords, setCatKeywords] = useState("");
@@ -44,6 +51,11 @@ export function SettingsPage() {
     enabled: isAdmin
   });
 
+  const loginHistoryQuery = useQuery({
+    queryKey: ["auth", "login-history", "self"],
+    queryFn: () => authApi.loginHistory({ scope: "self", limit: 12 })
+  });
+
   useEffect(() => {
     if (user) {
       setFullName(user.fullName);
@@ -55,9 +67,11 @@ export function SettingsPage() {
     const s = settingsQuery.data?.data;
     if (s) {
       const tp = s.trackingPrefix as { prefix?: string } | undefined;
+      const ap = s.assistancePrefix as { prefix?: string } | undefined;
       const th = s.aiConfidenceThreshold as { threshold?: number } | undefined;
       const vn = s.aiVerificationNotice as { message?: string } | undefined;
       if (tp?.prefix) setTrackingPrefix(tp.prefix);
+      if (ap?.prefix) setAssistancePrefix(ap.prefix);
       if (th?.threshold !== undefined) setConfidenceThreshold(String(th.threshold));
       if (vn?.message) setVerificationNotice(vn.message);
     }
@@ -83,10 +97,42 @@ export function SettingsPage() {
     onError: (err) => toast.error(err instanceof ApiClientError ? err.message : "Password change failed")
   });
 
+  const setupMfaMutation = useMutation({
+    mutationFn: () => authApi.setupMfa(),
+    onSuccess: (res) => {
+      setMfaSetup({ secret: res.data.secret, otpauthUri: res.data.otpauthUri });
+      toast.info("Scan or copy the Base32 key into Google Authenticator / Authy, then confirm your 6-digit code.");
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : "MFA setup failed")
+  });
+
+  const verifyMfaMutation = useMutation({
+    mutationFn: () => authApi.verifyMfa(mfaVerifyCode.trim()),
+    onSuccess: async (res) => {
+      toast.success(res.message);
+      setMfaSetup(null);
+      setMfaVerifyCode("");
+      await refreshUser();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : "MFA verification failed")
+  });
+
+  const disableMfaMutation = useMutation({
+    mutationFn: () => authApi.disableMfa(disablePw, disableCode.trim() || undefined),
+    onSuccess: async (res) => {
+      toast.success(res.message);
+      setDisablePw("");
+      setDisableCode("");
+      await refreshUser();
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : "Failed to disable MFA")
+  });
+
   const sysSettingsMutation = useMutation({
     mutationFn: () =>
       settingsApi.update({
         trackingPrefix,
+        assistancePrefix,
         aiConfidenceThreshold: Number(confidenceThreshold),
         aiVerificationNotice: verificationNotice
       }),
@@ -215,6 +261,155 @@ export function SettingsPage() {
         </Card>
       </div>
 
+      {/* Security & TOTP Multi-Factor Authentication */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <Card>
+          <CardHeader className="flex-row items-center justify-between">
+            <div>
+              <CardTitle className="flex items-center gap-2">
+                <ShieldCheck className="h-4 w-4 text-[#0f2a4a]" />
+                Multi-Factor Authentication (TOTP)
+              </CardTitle>
+              <CardDescription>
+                RFC 6238 authenticator verification for institutional account protection
+              </CardDescription>
+            </div>
+            <Badge variant={user?.mfaEnabled ? "success" : "warning"}>
+              {user?.mfaEnabled ? "MFA Enabled" : "Not Enrolled"}
+            </Badge>
+          </CardHeader>
+          <CardContent className="space-y-4 text-xs">
+            {!user?.mfaEnabled ? (
+              !mfaSetup ? (
+                <div className="space-y-3">
+                  <p className="text-slate-600">
+                    Add a second verification step requiring a rotating 6-digit code during sign-in.
+                  </p>
+                  <Button onClick={() => setupMfaMutation.mutate()} disabled={setupMfaMutation.isPending}>
+                    <ShieldCheck className="h-4 w-4" />
+                    {setupMfaMutation.isPending ? "Generating Secret..." : "Enroll Authenticator App"}
+                  </Button>
+                </div>
+              ) : (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    verifyMfaMutation.mutate();
+                  }}
+                  className="space-y-3 rounded border border-slate-200 bg-slate-50 p-3.5"
+                >
+                  <div>
+                    <Label>Base32 Manual Setup Key</Label>
+                    <Input readOnly value={mfaSetup.secret} className="mt-1 font-mono text-xs" />
+                  </div>
+                  <div>
+                    <Label>Provisioning URI (otpauth://)</Label>
+                    <Input readOnly value={mfaSetup.otpauthUri} className="mt-1 font-mono text-[11px]" />
+                  </div>
+                  <div>
+                    <Label htmlFor="mfa-verify">Enter 6-Digit Code to Activate</Label>
+                    <Input
+                      id="mfa-verify"
+                      required
+                      maxLength={6}
+                      value={mfaVerifyCode}
+                      onChange={(e) => setMfaVerifyCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                      placeholder="123456"
+                      className="mt-1 font-mono tracking-widest"
+                    />
+                  </div>
+                  <div className="flex gap-2">
+                    <Button type="submit" disabled={verifyMfaMutation.isPending}>
+                      Activate MFA
+                    </Button>
+                    <Button type="button" variant="outline" onClick={() => setMfaSetup(null)}>
+                      Cancel
+                    </Button>
+                  </div>
+                </form>
+              )
+            ) : (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  disableMfaMutation.mutate();
+                }}
+                className="space-y-3 rounded border border-slate-200 bg-slate-50 p-3.5"
+              >
+                <p className="font-medium text-emerald-800">
+                  Your account is protected with 6-digit TOTP Multi-Factor Authentication.
+                </p>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div>
+                    <Label htmlFor="dis-pw">Confirm Password</Label>
+                    <Input
+                      id="dis-pw"
+                      type="password"
+                      required
+                      value={disablePw}
+                      onChange={(e) => setDisablePw(e.target.value)}
+                      className="mt-1"
+                    />
+                  </div>
+                  <div>
+                    <Label htmlFor="dis-code">Current 6-Digit Code (Optional)</Label>
+                    <Input
+                      id="dis-code"
+                      maxLength={6}
+                      value={disableCode}
+                      onChange={(e) => setDisableCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                      className="mt-1 font-mono"
+                    />
+                  </div>
+                </div>
+                <Button type="submit" variant="destructive" size="sm" disabled={disableMfaMutation.isPending}>
+                  <ShieldOff className="h-3.5 w-3.5" />
+                  Disable MFA
+                </Button>
+              </form>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <History className="h-4 w-4 text-[#0f2a4a]" />
+              Your Recent Login History
+            </CardTitle>
+            <CardDescription>Audited sign-in attempts for your account</CardDescription>
+          </CardHeader>
+          <CardContent className="p-0">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Time</TableHead>
+                  <TableHead>Status</TableHead>
+                  <TableHead>MFA</TableHead>
+                  <TableHead>IP</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {(loginHistoryQuery.data?.data ?? []).slice(0, 6).map((item) => (
+                  <TableRow key={item.id}>
+                    <TableCell className="text-xs text-slate-600">
+                      {formatDateTime(item.createdAt)}
+                    </TableCell>
+                    <TableCell className="text-xs">
+                      <StatusBadge status={item.success ? "ACTIVE" : "FAILED"} />
+                    </TableCell>
+                    <TableCell className="text-xs">{item.mfaUsed ? "Yes" : "No"}</TableCell>
+                    <TableCell className="font-mono text-[11px] text-slate-500">
+                      {item.ipAddress ?? "—"}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </CardContent>
+        </Card>
+      </div>
+
       {isAdmin ? (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
           <Card>
@@ -233,14 +428,25 @@ export function SettingsPage() {
                 }}
                 className="space-y-4"
               >
-                <div className="space-y-1">
-                  <Label htmlFor="set-prefix">Tracking Number Prefix</Label>
-                  <Input
-                    id="set-prefix"
-                    required
-                    value={trackingPrefix}
-                    onChange={(e) => setTrackingPrefix(e.target.value)}
-                  />
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <Label htmlFor="set-prefix">Document Tracking Prefix</Label>
+                    <Input
+                      id="set-prefix"
+                      required
+                      value={trackingPrefix}
+                      onChange={(e) => setTrackingPrefix(e.target.value)}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label htmlFor="set-ar-prefix">Assistance Reference Prefix</Label>
+                    <Input
+                      id="set-ar-prefix"
+                      required
+                      value={assistancePrefix}
+                      onChange={(e) => setAssistancePrefix(e.target.value)}
+                    />
+                  </div>
                 </div>
                 <div className="space-y-1">
                   <Label htmlFor="set-thresh">AI Low-Confidence Threshold (0.10 – 0.99)</Label>

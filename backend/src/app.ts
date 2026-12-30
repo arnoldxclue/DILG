@@ -8,6 +8,11 @@ import { authRouter } from "./routes/authRoutes";
 import { auditRouter } from "./routes/auditRoutes";
 import { categoryRouter } from "./routes/categoryRoutes";
 import { dashboardRouter } from "./routes/dashboardRoutes";
+import { roleRouter } from "./routes/roleRoutes";
+import { geographyRouter } from "./routes/geographyRoutes";
+import { officeRouter } from "./routes/officeRoutes";
+import { assistanceRouter } from "./routes/assistanceRoutes";
+import { announcementRouter } from "./routes/announcementRoutes";
 import { documentRouter } from "./routes/documentRoutes";
 import { healthRouter } from "./routes/healthRoutes";
 import { lguRouter } from "./routes/lguRoutes";
@@ -79,6 +84,11 @@ export function createApp(): express.Express {
   app.use("/api/audit-logs", auditRouter);
   app.use("/api/settings", settingRouter);
   app.use("/api/dashboard", dashboardRouter);
+  app.use("/api/roles", roleRouter);
+  app.use("/api/geography", geographyRouter);
+  app.use("/api/offices", officeRouter);
+  app.use("/api/assistance-requests", assistanceRouter);
+  app.use("/api/announcements", announcementRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

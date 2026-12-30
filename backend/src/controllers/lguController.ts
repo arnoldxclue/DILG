@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import { LguStatus, Prisma, RoleName, SubmissionStatus } from "@prisma/client";
 import { prisma } from "../config/prisma";
+import { isReadOnlyRole } from "../middleware/auth";
 import { recordAuditLog } from "../services/auditService";
 import { notFoundError } from "../utils/apiError";
 import { sendSuccess } from "../utils/apiResponse";
@@ -8,7 +9,7 @@ import { buildPaginationMeta, uuidParamSchema } from "../validators/common";
 import { createLguSchema, listLgusQuerySchema, updateLguSchema } from "../validators/lguValidator";
 
 function canViewContactInfo(role: RoleName): boolean {
-  return role === RoleName.ADMIN || role === RoleName.DILG_PERSONNEL || role === RoleName.REVIEWER;
+  return !isReadOnlyRole(role);
 }
 
 function sanitizeLgu<T extends { contactEmail: string | null; contactPhone: string | null }>(
@@ -33,6 +34,9 @@ export async function listLgus(req: Request, res: Response): Promise<Response> {
     ...(query.municipality ? { municipality: { contains: query.municipality, mode: "insensitive" } } : {}),
     ...(query.lguType ? { lguType: query.lguType } : {}),
     ...(query.status ? { status: query.status } : {}),
+    ...(query.regionId ? { regionId: query.regionId } : {}),
+    ...(query.provinceId ? { provinceId: query.provinceId } : {}),
+    ...(query.assignedOfficeId ? { assignedOfficeId: query.assignedOfficeId } : {}),
     ...(query.isDemo !== undefined ? { isDemo: query.isDemo === "true" } : {}),
     ...(query.search
       ? {
@@ -51,10 +55,16 @@ export async function listLgus(req: Request, res: Response): Promise<Response> {
     prisma.lgu.findMany({
       where,
       include: {
+        region: { select: { id: true, code: true, name: true } },
+        provinceEntity: { select: { id: true, code: true, name: true } },
+        cityMunicipality: { select: { id: true, code: true, name: true, classification: true } },
+        barangay: { select: { id: true, code: true, name: true } },
+        assignedOffice: { select: { id: true, officeCode: true, name: true, officeLevel: true } },
         _count: {
           select: {
             documents: { where: { deletedAt: null } },
-            lguRequirements: true
+            lguRequirements: true,
+            assistanceRequests: true
           }
         },
         lguRequirements: {
@@ -75,6 +85,7 @@ export async function listLgus(req: Request, res: Response): Promise<Response> {
       ...sanitizeLgu(rest, req.user!.role),
       documentCount: _count.documents,
       assignedRequirementsCount: _count.lguRequirements,
+      assistanceRequestsCount: _count.assistanceRequests,
       outstandingRequirementsCount: lguRequirements.length
     };
   });
@@ -87,6 +98,11 @@ export async function getLguById(req: Request, res: Response): Promise<Response>
   const lgu = await prisma.lgu.findFirst({
     where: { id, deletedAt: null },
     include: {
+      region: { select: { id: true, code: true, name: true } },
+      provinceEntity: { select: { id: true, code: true, name: true } },
+      cityMunicipality: { select: { id: true, code: true, name: true, classification: true } },
+      barangay: { select: { id: true, code: true, name: true } },
+      assignedOffice: { select: { id: true, officeCode: true, name: true, officeLevel: true } },
       documents: {
         where: { deletedAt: null },
         orderBy: { submittedAt: "desc" },
@@ -128,8 +144,14 @@ export async function createLgu(req: Request, res: Response): Promise<Response> 
       lguCode: data.lguCode,
       name: data.name,
       lguType: data.lguType,
+      lguClassification: data.lguClassification ?? null,
       municipality: data.municipality,
       province: data.province,
+      regionId: data.regionId ?? null,
+      provinceId: data.provinceId ?? null,
+      cityMunicipalityId: data.cityMunicipalityId ?? null,
+      barangayId: data.barangayId ?? null,
+      assignedOfficeId: data.assignedOfficeId ?? null,
       focalPerson: data.focalPerson ?? null,
       contactEmail: data.contactEmail || null,
       contactPhone: data.contactPhone ?? null,
@@ -165,8 +187,14 @@ export async function updateLgu(req: Request, res: Response): Promise<Response> 
       ...(data.lguCode !== undefined ? { lguCode: data.lguCode } : {}),
       ...(data.name !== undefined ? { name: data.name } : {}),
       ...(data.lguType !== undefined ? { lguType: data.lguType } : {}),
+      ...(data.lguClassification !== undefined ? { lguClassification: data.lguClassification } : {}),
       ...(data.municipality !== undefined ? { municipality: data.municipality } : {}),
       ...(data.province !== undefined ? { province: data.province } : {}),
+      ...(data.regionId !== undefined ? { regionId: data.regionId } : {}),
+      ...(data.provinceId !== undefined ? { provinceId: data.provinceId } : {}),
+      ...(data.cityMunicipalityId !== undefined ? { cityMunicipalityId: data.cityMunicipalityId } : {}),
+      ...(data.barangayId !== undefined ? { barangayId: data.barangayId } : {}),
+      ...(data.assignedOfficeId !== undefined ? { assignedOfficeId: data.assignedOfficeId } : {}),
       ...(data.focalPerson !== undefined ? { focalPerson: data.focalPerson } : {}),
       ...(data.contactEmail !== undefined ? { contactEmail: data.contactEmail || null } : {}),
       ...(data.contactPhone !== undefined ? { contactPhone: data.contactPhone } : {}),

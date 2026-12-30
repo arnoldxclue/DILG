@@ -26,3 +26,7 @@ authRouter.post("/logout", authenticate, authController.logout);
 authRouter.get("/me", authenticate, authController.getMe);
 authRouter.post("/change-password", authenticate, authController.changePassword);
 authRouter.put("/profile", authenticate, authController.updateProfile);
+authRouter.post("/mfa/setup", authenticate, authController.setupMfa);
+authRouter.post("/mfa/verify", authenticate, authController.verifyAndEnableMfa);
+authRouter.post("/mfa/disable", authenticate, authController.disableMfa);
+authRouter.get("/login-history", authenticate, authController.getLoginHistory);

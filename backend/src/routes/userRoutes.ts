@@ -13,3 +13,4 @@ userRouter.post("/", userController.createUser);
 userRouter.put("/:id", userController.updateUser);
 userRouter.put("/:id/status", userController.updateUserStatus);
 userRouter.post("/:id/unlock", userController.unlockUser);
+userRouter.post("/:id/reset-password", userController.resetUserPassword);
