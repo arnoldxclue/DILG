@@ -109,6 +109,8 @@ def test_analyzes_digital_pdf_docx_and_scanned_image(client, sample_categories):
         data_pdf = resp_pdf.json()
         assert data_pdf["ocr_status"] == "SUCCESS"
         assert data_pdf["extraction_method"] == "PYMUPDF_TEXT"
+        assert len(data_pdf["page_details"]) == 1
+        assert data_pdf["page_details"][0]["word_count"] > 10
         assert data_pdf["predicted_category_label"] == "Accomplishment Report"
         assert data_pdf["extracted_metadata"]["reporting_period"] == "Q4 2026"
         assert "San Isidro" in (data_pdf["extracted_metadata"]["lgu_name"] or "")

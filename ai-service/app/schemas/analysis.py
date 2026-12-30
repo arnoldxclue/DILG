@@ -57,10 +57,20 @@ class SupportingEvidence(BaseModel):
     explanation: str
 
 
+class PageTelemetry(BaseModel):
+    page_number: int
+    method: str
+    word_count: int
+    char_count: int
+    confidence: Optional[float] = None
+    needs_review: bool = False
+
+
 class AnalyzeResponse(BaseModel):
     ocr_status: str
     extraction_method: str
     page_count: int
+    page_details: List[PageTelemetry] = Field(default_factory=list)
     extracted_text: str
     ocr_confidence: Optional[float] = None
     predicted_category_id: Optional[str] = None

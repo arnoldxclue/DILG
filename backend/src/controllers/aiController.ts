@@ -118,7 +118,10 @@ async function executeAiProcessing(
           predictedCategoryLabel: aiResult.predicted_category_label,
           confidenceScore: aiResult.confidence_score,
           isLowConfidence: aiResult.is_low_confidence,
-          supportingEvidence: aiResult.supporting_evidence as Prisma.InputJsonValue,
+          supportingEvidence: {
+            ...aiResult.supporting_evidence,
+            page_details: aiResult.page_details ?? []
+          } as Prisma.InputJsonValue,
           summaryText: aiResult.summary_text,
           structuredSummaryJson: aiResult.structured_summary as Prisma.InputJsonValue,
           extractedMetadataJson: aiResult.extracted_metadata as Prisma.InputJsonValue,
@@ -360,4 +363,155 @@ export async function verifyAiAnalysis(req: Request, res: Response): Promise<Res
   });
 
   return sendSuccess(res, updated, "AI analysis verification saved");
+}
+
+const batchProcessSchema = z.object({
+  documentIds: z.array(z.string().uuid()).max(10).optional(),
+  onlyPendingOrFailed: z.boolean().optional().default(true),
+  limit: z.coerce.number().int().min(1).max(10).default(5)
+});
+
+export async function batchProcessDocuments(req: Request, res: Response): Promise<Response> {
+  const data = batchProcessSchema.parse(req.body ?? {});
+  let targetIds = data.documentIds ?? [];
+
+  if (targetIds.length === 0) {
+    const candidates = await prisma.document.findMany({
+      where: {
+        deletedAt: null,
+        isArchived: false,
+        ...(data.onlyPendingOrFailed
+          ? { processingStatus: { in: [ProcessingStatus.PENDING, ProcessingStatus.FAILED] } }
+          : {})
+      },
+      orderBy: { submittedAt: "desc" },
+      take: data.limit,
+      select: { id: true }
+    });
+    targetIds = candidates.map((c) => c.id);
+  }
+
+  const results: Array<{
+    documentId: string;
+    status: "COMPLETED" | "FAILED";
+    predictedCategory?: string | null;
+    confidenceScore?: number | null;
+    error?: string;
+  }> = [];
+
+  for (const docId of targetIds) {
+    try {
+      const out = await executeAiProcessing(docId, req.user!.id, req);
+      results.push({
+        documentId: docId,
+        status: out.job.status === ProcessingStatus.FAILED ? "FAILED" : "COMPLETED",
+        predictedCategory: out.analysis.predictedCategoryLabel,
+        confidenceScore: out.analysis.confidenceScore
+      });
+    } catch (err) {
+      results.push({
+        documentId: docId,
+        status: "FAILED",
+        error: err instanceof Error ? err.message : "Processing failed"
+      });
+    }
+  }
+
+  const succeededCount = results.filter((r) => r.status === "COMPLETED").length;
+  await recordAuditLog({
+    userId: req.user!.id,
+    action: "AI_BATCH_PROCESS",
+    entityType: "ai_analysis",
+    details: { requestedCount: targetIds.length, succeededCount, failedCount: results.length - succeededCount },
+    req
+  });
+
+  return sendSuccess(
+    res,
+    {
+      processedCount: results.length,
+      succeededCount,
+      failedCount: results.length - succeededCount,
+      results
+    },
+    `Batch AI processing finished (${succeededCount}/${results.length} succeeded)`
+  );
+}
+
+export async function getAiMetrics(_req: Request, res: Response): Promise<Response> {
+  const [analyses, jobs] = await Promise.all([
+    prisma.aiAnalysis.findMany({
+      include: {
+        predictedCategory: { select: { name: true } },
+        verifiedCategory: { select: { name: true } }
+      },
+      orderBy: { createdAt: "desc" }
+    }),
+    prisma.aiProcessingJob.findMany({
+      select: { status: true, durationMs: true, ocrStatus: true }
+    })
+  ]);
+
+  const totalAnalyses = analyses.length;
+  const verifiedCount = analyses.filter((a) => a.verificationStatus === VerificationStatus.VERIFIED).length;
+  const correctedCount = analyses.filter((a) => a.verificationStatus === VerificationStatus.CORRECTED).length;
+  const rejectedCount = analyses.filter((a) => a.verificationStatus === VerificationStatus.REJECTED).length;
+  const suggestedPendingCount = analyses.filter((a) => a.verificationStatus === VerificationStatus.SUGGESTED).length;
+  const reviewedTotal = verifiedCount + correctedCount + rejectedCount;
+
+  const humanAgreementRate =
+    reviewedTotal > 0 ? Number((verifiedCount / reviewedTotal).toFixed(4)) : null;
+
+  const lowConfidenceCount = analyses.filter((a) => a.isLowConfidence).length;
+  const confidences = analyses.map((a) => a.confidenceScore).filter((c): c is number => typeof c === "number");
+  const ocrConfs = analyses.map((a) => a.ocrConfidence).filter((c): c is number => typeof c === "number");
+  const durations = jobs.map((j) => j.durationMs).filter((d): d is number => typeof d === "number");
+
+  const methodMap = new Map<string, number>();
+  const correctionPairsMap = new Map<string, number>();
+  for (const a of analyses) {
+    const m = a.extractionMethod ?? "UNKNOWN";
+    methodMap.set(m, (methodMap.get(m) ?? 0) + 1);
+    if (a.verificationStatus === VerificationStatus.CORRECTED && a.verifiedCategory?.name) {
+      const pair = `${a.predictedCategoryLabel ?? "Unclassified"} -> ${a.verifiedCategory.name}`;
+      correctionPairsMap.set(pair, (correctionPairsMap.get(pair) ?? 0) + 1);
+    }
+  }
+
+  return sendSuccess(
+    res,
+    {
+      totalAnalyses,
+      totalJobs: jobs.length,
+      completedJobs: jobs.filter((j) => j.status === ProcessingStatus.COMPLETED).length,
+      failedJobs: jobs.filter((j) => j.status === ProcessingStatus.FAILED).length,
+      verificationBreakdown: {
+        suggested: suggestedPendingCount,
+        verified: verifiedCount,
+        corrected: correctedCount,
+        rejected: rejectedCount,
+        reviewedTotal
+      },
+      humanAgreementRate,
+      lowConfidenceCount,
+      avgConfidenceScore: confidences.length
+        ? Number((confidences.reduce((s, x) => s + x, 0) / confidences.length).toFixed(4))
+        : null,
+      avgOcrConfidence: ocrConfs.length
+        ? Number((ocrConfs.reduce((s, x) => s + x, 0) / ocrConfs.length).toFixed(4))
+        : null,
+      avgDurationMs: durations.length
+        ? Math.round(durations.reduce((s, x) => s + x, 0) / durations.length)
+        : 0,
+      extractionMethodBreakdown: Array.from(methodMap.entries()).map(([method, count]) => ({
+        method,
+        count
+      })),
+      topCorrectionPairs: Array.from(correctionPairsMap.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 8)
+        .map(([transition, count]) => ({ transition, count }))
+    },
+    "AI model calibration metrics retrieved"
+  );
 }

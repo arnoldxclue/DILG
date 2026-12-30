@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Archive, Download, Edit, Eye, FileText, History, Search, Trash2, Upload } from "lucide-react";
+import { Archive, Download, Edit, Eye, FileCheck2, FilePlus2, FileText, History, Search, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/hooks/useAuth";
 import { ApiClientError } from "@/services/apiClient";
 import { categoryApi, complianceApi, documentApi, lguApi } from "@/services/endpoints";
 import { DocumentRecord } from "@/types/api";
 import { formatDate, formatDateTime, formatEnumLabel, formatFileSize } from "@/utils/formatters";
-import { DemoBadge, StatusBadge } from "@/components/ui/badge";
+import { Badge, DemoBadge, StatusBadge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -26,6 +26,9 @@ export function DocumentsPage() {
 
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState(searchParams.get("search") ?? "");
+  const [searchMode, setSearchMode] = useState<"metadata" | "fts">(
+    searchParams.get("mode") === "fts" ? "fts" : "metadata"
+  );
   const [lguId, setLguId] = useState("");
   const [categoryId, setCategoryId] = useState("");
   const [processingStatus, setProcessingStatus] = useState("");
@@ -38,6 +41,15 @@ export function DocumentsPage() {
   const [uploadOpen, setUploadOpen] = useState(false);
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
   const [editingDoc, setEditingDoc] = useState<DocumentRecord | null>(null);
+  const [revisionOpen, setRevisionOpen] = useState(false);
+  const [revisionFile, setRevisionFile] = useState<File | null>(null);
+  const [revisionSummary, setRevisionSummary] = useState("Uploaded revised submission file");
+  const [integrityResult, setIntegrityResult] = useState<{
+    verified: boolean;
+    expectedSha256: string;
+    actualSha256: string;
+    checkedAt: string;
+  } | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewMime, setPreviewMime] = useState<string>("");
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -64,10 +76,14 @@ export function DocumentsPage() {
 
   useEffect(() => {
     const paramSearch = searchParams.get("search");
+    const paramMode = searchParams.get("mode");
     if (paramSearch !== null && paramSearch !== search) {
       setSearch(paramSearch);
     }
-  }, [searchParams, search]);
+    if (paramMode === "fts" && searchMode !== "fts") {
+      setSearchMode("fts");
+    }
+  }, [searchParams, search, searchMode]);
 
   useEffect(() => {
     return () => {
@@ -108,7 +124,20 @@ export function DocumentsPage() {
         dateFrom: dateFrom || undefined,
         dateTo: dateTo || undefined,
         includeArchived: includeArchived ? "true" : undefined
-      })
+      }),
+    enabled: searchMode === "metadata"
+  });
+
+  const ftsQuery = useQuery({
+    queryKey: ["documents", "fts", { search, lguId, categoryId }],
+    queryFn: () =>
+      documentApi.searchContent({
+        q: search.trim(),
+        lguId: lguId || undefined,
+        categoryId: categoryId || undefined,
+        limit: 25
+      }),
+    enabled: searchMode === "fts" && search.trim().length >= 2
   });
 
   const detailQuery = useQuery({
@@ -140,7 +169,12 @@ export function DocumentsPage() {
       return documentApi.upload(fd);
     },
     onSuccess: (res) => {
-      toast.success(`Uploaded ${res.data.trackingNumber}`);
+      const extra = res.data as DocumentRecord & { isDuplicateChecksum?: boolean };
+      if (extra.isDuplicateChecksum) {
+        toast.warning(`Uploaded ${res.data.trackingNumber} — identical SHA-256 file already exists in registry.`);
+      } else {
+        toast.success(`Uploaded ${res.data.trackingNumber}`);
+      }
       setUploadOpen(false);
       setUploadFile(null);
       setUploadTitle("");
@@ -190,6 +224,77 @@ export function DocumentsPage() {
     }
   });
 
+  const revisionMutation = useMutation({
+    mutationFn: async () => {
+      if (!revisionFile || !selectedDocId) throw new Error("Select a revised file first");
+      const fd = new FormData();
+      fd.append("file", revisionFile);
+      fd.append("changeSummary", revisionSummary.trim() || "Uploaded revised file");
+      return documentApi.uploadVersion(selectedDocId, fd);
+    },
+    onSuccess: (res) => {
+      toast.success(res.message);
+      setRevisionOpen(false);
+      setRevisionFile(null);
+      setIntegrityResult(null);
+      void queryClient.invalidateQueries({ queryKey: ["documents"] });
+      if (detailQuery.data?.data) {
+        void loadPreview(detailQuery.data.data);
+      }
+    },
+    onError: (err) => {
+      toast.error(err instanceof ApiClientError || err instanceof Error ? err.message : "Revision upload failed");
+    }
+  });
+
+  const handleVerifyIntegrity = async (docId: string) => {
+    try {
+      const res = await documentApi.verifyIntegrity(docId);
+      setIntegrityResult(res.data);
+      if (res.data.verified) {
+        toast.success(res.message);
+      } else {
+        toast.error(res.message);
+      }
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : "Integrity verification failed");
+    }
+  };
+
+  const handleDownloadVersion = async (docId: string, versionNumber: number) => {
+    try {
+      const { blob, filename } = await documentApi.downloadVersion(docId, versionNumber);
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = filename ?? `document-v${versionNumber}`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      toast.error(err instanceof ApiClientError ? err.message : "Version download failed");
+    }
+  };
+
+  const renderHighlightedSnippet = (snippet: string | null) => {
+    if (!snippet) return null;
+    const parts = snippet.split(/(<<.*?>>)/g);
+    return (
+      <p className="mt-1 text-xs text-slate-600">
+        {parts.map((part, idx) =>
+          part.startsWith("<<") && part.endsWith(">>") ? (
+            <mark key={idx} className="rounded bg-amber-200 px-0.5 font-semibold text-slate-950">
+              {part.slice(2, -2)}
+            </mark>
+          ) : (
+            <span key={idx}>{part}</span>
+          )
+        )}
+      </p>
+    );
+  };
+
   const loadPreview = async (doc: DocumentRecord) => {
     setPreviewError(null);
     if (previewUrl) {
@@ -226,9 +331,10 @@ export function DocumentsPage() {
     }
   };
 
-  const openDetailModal = (doc: DocumentRecord) => {
+  const openDetailModal = (doc: { id: string }) => {
+    setIntegrityResult(null);
     setSelectedDocId(doc.id);
-    void loadPreview(doc);
+    void loadPreview(doc as DocumentRecord);
   };
 
   const openEditModal = (doc: DocumentRecord) => {
@@ -257,12 +363,33 @@ export function DocumentsPage() {
 
       {/* Filters */}
       <Card>
-        <CardContent className="grid grid-cols-1 gap-3 pt-5 sm:grid-cols-2 lg:grid-cols-4">
+        <CardContent className="space-y-3 pt-5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant={searchMode === "metadata" ? "default" : "outline"}
+              onClick={() => setSearchMode("metadata")}
+            >
+              Standard Filter & Search
+            </Button>
+            <Button
+              size="sm"
+              variant={searchMode === "fts" ? "default" : "outline"}
+              onClick={() => setSearchMode("fts")}
+            >
+              Search Inside OCR Text (PostgreSQL FTS)
+            </Button>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-slate-400" />
             <Input
               className="pl-8"
-              placeholder="Search tracking #, title, program..."
+              placeholder={
+                searchMode === "fts"
+                  ? "Search words inside OCR/PDF text (2+ chars)..."
+                  : "Search tracking #, title, program..."
+              }
               value={search}
               onChange={(e) => {
                 const v = e.target.value;
@@ -358,19 +485,71 @@ export function DocumentsPage() {
             />
             Include Archived
           </label>
+          </div>
         </CardContent>
       </Card>
 
-      {/* Documents Table */}
+      {/* Documents Table / Full-Text Search Results */}
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
             <FileText className="h-4 w-4 text-[#0f2a4a]" />
-            Document Registry
+            {searchMode === "fts" ? "OCR Full-Text Search Results" : "Document Registry"}
           </CardTitle>
         </CardHeader>
         <CardContent className="p-0">
-          {docsQuery.isLoading ? (
+          {searchMode === "fts" ? (
+            search.trim().length < 2 ? (
+              <div className="p-5">
+                <EmptyState
+                  title="Enter at least 2 characters"
+                  description="Type keywords to rank matches across OCR-extracted document text and titles."
+                />
+              </div>
+            ) : ftsQuery.isLoading ? (
+              <TableSkeleton rows={4} cols={4} />
+            ) : ftsQuery.isError ? (
+              <div className="p-5">
+                <ErrorState
+                  message={(ftsQuery.error as Error)?.message ?? "Full-text search failed"}
+                  onRetry={() => void ftsQuery.refetch()}
+                />
+              </div>
+            ) : !ftsQuery.data?.data.length ? (
+              <div className="p-5">
+                <EmptyState
+                  title="No OCR text matches found"
+                  description="Ensure documents have been analyzed in AI Intelligence so extracted text is indexed."
+                />
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {ftsQuery.data.data.map((hit) => (
+                  <div key={hit.id} className="flex items-start justify-between gap-4 px-5 py-4">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-xs font-semibold text-[#0f2a4a]">
+                          {hit.tracking_number}
+                        </span>
+                        <span className="text-sm font-semibold text-slate-900">{hit.title}</span>
+                        {hit.is_demo ? <DemoBadge /> : null}
+                        <StatusBadge status={hit.review_status} />
+                      </div>
+                      <p className="mt-0.5 text-xs text-slate-500">
+                        {hit.lgu_name} · {hit.category_name ?? "Uncategorized"} · Rank{" "}
+                        {Number(hit.rank).toFixed(3)}
+                      </p>
+                      {renderHighlightedSnippet(hit.snippet)}
+                    </div>
+                    <Button variant="outline" size="sm" onClick={() => openDetailModal({ id: hit.id })}>
+                      <Eye className="h-3.5 w-3.5" />
+                      Inspect
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )
+          ) : docsQuery.isLoading ? (
             <TableSkeleton rows={6} cols={6} />
           ) : docsQuery.isError ? (
             <div className="p-5">
@@ -749,9 +928,27 @@ export function DocumentsPage() {
 
               {/* Preview Box */}
               <div className="rounded-md border border-slate-200 bg-slate-50 p-3">
-                <div className="mb-2 flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-700">Document Preview</span>
-                  <div className="flex gap-2">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-700">Document Preview & Integrity</span>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => void handleVerifyIntegrity(detailQuery.data.data.id)}
+                    >
+                      <FileCheck2 className="h-3.5 w-3.5" />
+                      Verify Integrity
+                    </Button>
+                    {canUploadOrEdit ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setRevisionOpen(true)}
+                      >
+                        <FilePlus2 className="h-3.5 w-3.5" />
+                        Upload Revision
+                      </Button>
+                    ) : null}
                     {canDownload ? (
                       <Button
                         size="sm"
@@ -759,7 +956,7 @@ export function DocumentsPage() {
                         onClick={() => void handleDownload(detailQuery.data.data)}
                       >
                         <Download className="h-3.5 w-3.5" />
-                        Download Original
+                        Download Current
                       </Button>
                     ) : null}
                     {canUploadOrEdit && !detailQuery.data.data.isArchived ? (
@@ -795,6 +992,28 @@ export function DocumentsPage() {
                   </div>
                 </div>
 
+                {integrityResult ? (
+                  <div
+                    className={`mb-3 rounded border px-3 py-2 text-xs ${
+                      integrityResult.verified
+                        ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+                        : "border-red-200 bg-red-50 text-red-900"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <strong>
+                        {integrityResult.verified ? "SHA-256 Integrity Verified" : "Integrity Mismatch Detected"}
+                      </strong>
+                      <Badge variant={integrityResult.verified ? "success" : "danger"}>
+                        {integrityResult.verified ? "MATCH" : "MISMATCH"}
+                      </Badge>
+                    </div>
+                    <p className="mt-1 font-mono text-[11px] break-all">
+                      Disk SHA-256: {integrityResult.actualSha256}
+                    </p>
+                  </div>
+                ) : null}
+
                 {previewError ? (
                   <p className="py-8 text-center text-xs text-slate-500">{previewError}</p>
                 ) : !previewUrl ? (
@@ -829,13 +1048,28 @@ export function DocumentsPage() {
                 ) : (
                   <div className="max-h-44 space-y-2 overflow-y-auto rounded-md border border-slate-200 p-3 text-xs">
                     {(historyQuery.data?.data.versions ?? []).map((v) => (
-                      <div key={v.id} className="flex items-center justify-between border-b border-slate-100 pb-1.5">
+                      <div key={v.id} className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1.5">
                         <div>
                           <span className="font-semibold text-[#0f2a4a]">v{v.versionNumber}</span> ·{" "}
                           <span>{v.changeSummary}</span>{" "}
-                          <span className="text-slate-500">by {v.changedBy.fullName}</span>
+                          <span className="text-slate-500">
+                            ({v.originalFileName}) by {v.changedBy.fullName}
+                          </span>
                         </div>
-                        <span className="text-slate-400">{formatDateTime(v.createdAt)}</span>
+                        <div className="flex items-center gap-2">
+                          <span className="text-slate-400">{formatDateTime(v.createdAt)}</span>
+                          {canDownload ? (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() =>
+                                void handleDownloadVersion(detailQuery.data!.data.id, v.versionNumber)
+                              }
+                            >
+                              <Download className="h-3 w-3" />
+                            </Button>
+                          ) : null}
+                        </div>
                       </div>
                     ))}
                     {(historyQuery.data?.data.auditLogs ?? []).map((log) => (
@@ -851,6 +1085,53 @@ export function DocumentsPage() {
               </div>
             </div>
           ) : null}
+        </DialogContent>
+      </Dialog>
+
+      {/* Upload File Revision Modal */}
+      <Dialog open={revisionOpen} onOpenChange={setRevisionOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Upload Revised Document File</DialogTitle>
+            <DialogDescription>
+              Stores the new file as the next version while preserving previous versions for audit download.
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              revisionMutation.mutate();
+            }}
+            className="space-y-4"
+          >
+            <div className="space-y-1">
+              <Label htmlFor="rev-file">Revised File (PDF, DOCX, JPG, PNG)</Label>
+              <Input
+                id="rev-file"
+                type="file"
+                required
+                accept=".pdf,.docx,.jpg,.jpeg,.png"
+                onChange={(e) => setRevisionFile(e.target.files?.[0] ?? null)}
+              />
+            </div>
+            <div className="space-y-1">
+              <Label htmlFor="rev-sum">Revision Summary</Label>
+              <Input
+                id="rev-sum"
+                required
+                value={revisionSummary}
+                onChange={(e) => setRevisionSummary(e.target.value)}
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setRevisionOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={revisionMutation.isPending}>
+                {revisionMutation.isPending ? "Uploading..." : "Upload Revision"}
+              </Button>
+            </div>
+          </form>
         </DialogContent>
       </Dialog>
     </div>

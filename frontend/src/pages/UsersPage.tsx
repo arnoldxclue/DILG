@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Edit, Plus, Search, UserCheck, Users, UserX } from "lucide-react";
+import { Edit, LockOpen, Plus, Search, UserCheck, Users, UserX } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/hooks/useAuth";
 import { ApiClientError } from "@/services/apiClient";
@@ -92,6 +92,17 @@ export function UsersPage() {
     },
     onError: (err) => {
       toast.error(err instanceof ApiClientError ? err.message : "Failed to update status");
+    }
+  });
+
+  const unlockMutation = useMutation({
+    mutationFn: (id: string) => userApi.unlock(id),
+    onSuccess: (res) => {
+      toast.success(res.message);
+      void queryClient.invalidateQueries({ queryKey: ["users"] });
+    },
+    onError: (err) => {
+      toast.error(err instanceof ApiClientError ? err.message : "Failed to unlock account");
     }
   });
 
@@ -229,13 +240,29 @@ export function UsersPage() {
                         <Badge variant="navy">{formatEnumLabel(u.role.name)}</Badge>
                       </TableCell>
                       <TableCell>
-                        <StatusBadge status={u.isActive ? "ACTIVE" : "INACTIVE"} />
+                        <div className="flex flex-wrap items-center gap-1">
+                          <StatusBadge status={u.isActive ? "ACTIVE" : "INACTIVE"} />
+                          {u.lockedUntil && new Date(u.lockedUntil) > new Date() ? (
+                            <Badge variant="danger">Locked</Badge>
+                          ) : null}
+                        </div>
                       </TableCell>
                       <TableCell className="text-xs text-slate-500">
                         {formatDateTime(u.lastLoginAt)}
                       </TableCell>
                       <TableCell className="text-right">
                         <div className="flex justify-end gap-1">
+                          {u.lockedUntil && new Date(u.lockedUntil) > new Date() ? (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => unlockMutation.mutate(u.id)}
+                              title="Clear brute-force lockout"
+                            >
+                              <LockOpen className="h-3.5 w-3.5 text-amber-700" />
+                              Unlock
+                            </Button>
+                          ) : null}
                           <Button variant="ghost" size="sm" onClick={() => openEdit(u)} title="Edit user">
                             <Edit className="h-3.5 w-3.5" />
                           </Button>

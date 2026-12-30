@@ -1,11 +1,16 @@
 import { Request, Response } from "express";
+import { NotificationType, RoleName } from "@prisma/client";
 import argon2 from "argon2";
 import { prisma } from "../config/prisma";
 import { recordAuditLog } from "../services/auditService";
-import { badRequest, unauthorized } from "../utils/apiError";
+import { notifyRoles } from "../services/notificationService";
+import { ApiError, badRequest, unauthorized } from "../utils/apiError";
 import { sendSuccess } from "../utils/apiResponse";
 import { signAuthToken } from "../utils/jwt";
 import { changePasswordSchema, loginSchema, updateProfileSchema } from "../validators/authValidator";
+
+const MAX_FAILED_LOGIN_ATTEMPTS = 5;
+const LOCKOUT_DURATION_MS = 15 * 60 * 1000;
 
 const safeUserSelect = {
   id: true,
@@ -60,22 +65,71 @@ export async function login(req: Request, res: Response): Promise<Response> {
     throw unauthorized("Account is deactivated. Please contact your system administrator.");
   }
 
-  const valid = await argon2.verify(user.passwordHash, parsed.password);
-  if (!valid) {
+  if (user.lockedUntil && user.lockedUntil > new Date()) {
     await recordAuditLog({
       userId: user.id,
-      action: "AUTH_LOGIN_FAILED",
+      action: "AUTH_LOGIN_BLOCKED",
       entityType: "user",
       entityId: user.id,
-      details: { reason: "INVALID_PASSWORD" },
+      details: { reason: "ACCOUNT_LOCKED", lockedUntil: user.lockedUntil.toISOString() },
       req
     });
+    throw new ApiError(
+      423,
+      `Account temporarily locked due to repeated failed sign-in attempts. Retry after ${user.lockedUntil.toLocaleTimeString()} or contact an administrator.`,
+      "ACCOUNT_LOCKED"
+    );
+  }
+
+  const valid = await argon2.verify(user.passwordHash, parsed.password);
+  if (!valid) {
+    const nextAttempts = user.failedLoginAttempts + 1;
+    const shouldLock = nextAttempts >= MAX_FAILED_LOGIN_ATTEMPTS;
+    const lockedUntil = shouldLock ? new Date(Date.now() + LOCKOUT_DURATION_MS) : null;
+
+    await prisma.user.update({
+      where: { id: user.id },
+      data: {
+        failedLoginAttempts: nextAttempts,
+        ...(lockedUntil ? { lockedUntil } : {})
+      }
+    });
+
+    await recordAuditLog({
+      userId: user.id,
+      action: shouldLock ? "AUTH_ACCOUNT_LOCKED" : "AUTH_LOGIN_FAILED",
+      entityType: "user",
+      entityId: user.id,
+      details: { reason: "INVALID_PASSWORD", failedAttempts: nextAttempts, locked: shouldLock },
+      req
+    });
+
+    if (shouldLock) {
+      await notifyRoles({
+        roles: [RoleName.ADMIN],
+        type: NotificationType.SYSTEM,
+        title: "Account Temporarily Locked",
+        message: `Account '${user.username}' was locked after ${MAX_FAILED_LOGIN_ATTEMPTS} consecutive failed login attempts.`,
+        entityType: "user",
+        entityId: user.id
+      });
+      throw new ApiError(
+        423,
+        "Account temporarily locked after 5 consecutive failed attempts. Try again in 15 minutes or contact an administrator.",
+        "ACCOUNT_LOCKED"
+      );
+    }
+
     throw unauthorized("Invalid credentials");
   }
 
   const updated = await prisma.user.update({
     where: { id: user.id },
-    data: { lastLoginAt: new Date() },
+    data: {
+      lastLoginAt: new Date(),
+      failedLoginAttempts: 0,
+      lockedUntil: null
+    },
     select: { ...safeUserSelect, tokenVersion: true }
   });
 

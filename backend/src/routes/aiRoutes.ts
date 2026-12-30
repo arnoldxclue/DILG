@@ -8,6 +8,12 @@ export const aiRouter = Router();
 aiRouter.use(authenticate);
 
 aiRouter.get("/health", aiController.getAiHealth);
+aiRouter.get("/metrics", aiController.getAiMetrics);
+aiRouter.post(
+  "/batch/process",
+  requireRole(RoleName.ADMIN, RoleName.DILG_PERSONNEL),
+  aiController.batchProcessDocuments
+);
 aiRouter.post(
   "/documents/:id/process",
   requireRole(RoleName.ADMIN, RoleName.DILG_PERSONNEL),

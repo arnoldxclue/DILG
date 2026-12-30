@@ -102,10 +102,12 @@ model User {
   passwordHash  String    @map("password_hash")
   roleId        String    @db.Uuid @map("role_id")
   role          Role      @relation(fields: [roleId], references: [id], onDelete: Restrict)
-  isActive      Boolean   @default(true) @map("is_active")
-  isDemo        Boolean   @default(false) @map("is_demo")
-  tokenVersion  Int       @default(1) @map("token_version")
-  lastLoginAt   DateTime? @map("last_login_at")
+  isActive            Boolean   @default(true) @map("is_active")
+  isDemo              Boolean   @default(false) @map("is_demo")
+  tokenVersion        Int       @default(1) @map("token_version")
+  failedLoginAttempts Int       @default(0) @map("failed_login_attempts")
+  lockedUntil         DateTime? @map("locked_until")
+  lastLoginAt         DateTime? @map("last_login_at")
   createdAt     DateTime  @default(now()) @map("created_at")
   updatedAt     DateTime  @updatedAt @map("updated_at")
 
@@ -217,6 +219,7 @@ model Document {
   @@index([submittedAt])
   @@index([isDemo])
   @@index([deletedAt])
+  @@index([fileChecksumSha256])
   @@map("documents")
 }
 

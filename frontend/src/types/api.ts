@@ -45,6 +45,8 @@ export interface UserProfile {
   positionTitle: string | null;
   isActive: boolean;
   isDemo: boolean;
+  failedLoginAttempts?: number;
+  lockedUntil?: string | null;
   lastLoginAt: string | null;
   createdAt: string;
   role: RoleInfo;

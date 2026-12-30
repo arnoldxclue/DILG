@@ -17,7 +17,8 @@ Executed with live PostgreSQL 17 and live FastAPI AI Service (`http://127.0.0.1:
 | `tests/core-api.test.ts` | 5 | **Passed** | JWT/Argon2id login, logout `tokenVersion` invalidation, Admin user CRUD & deactivation, LGU CRUD & `VIEWER` contact masking, spoofed PDF magic-byte rejection (`400`), valid PDF upload, metadata version history (`v2`), RBAC download blocking for `VIEWER` (`403`), admin-only `audit-logs`, notifications, live dashboard summary |
 | `tests/ai-routes.test.ts` | 1 | **Passed** | Live backend -> FastAPI `POST /api/ai/documents/:id/process`, `POST /api/ai/documents/:id/retry` (`attemptNumber: 2`), `403` RBAC on verification by `DILG_PERSONNEL`, `200` `VERIFIED` save by `REVIEWER` |
 | `tests/phase7-routes.test.ts` | 2 | **Passed** | Requirement creation & LGU assignment, `403` blocking direct `ACCEPTED` submission by `DILG_PERSONNEL`, `SUBMITTED` recording, `REVIEWER` `ACCEPTED` decision syncing linked submission status, JSON reports, valid `%PDF-` export, and valid `.xlsx` (`PK` OOXML) export |
-| **Total** | **10** | **10 / 10 Passed** | **4 / 4 Test Files Passed** (`npx tsc --noEmit` also passed with 0 errors) |
+| `tests/advanced-features.test.ts` | 3 | **Passed** | 5-attempt brute-force lockout (`423`) & admin unlock, duplicate SHA-256 detection, file revision upload (`v2`) & v1 download, live SHA-256 disk integrity check, batch AI processing + per-page OCR telemetry, PostgreSQL full-text OCR search (`ts_headline`), AI metrics, compliance matrix heatmap, and deadline scanner |
+| **Total** | **13** | **13 / 13 Passed** | **5 / 5 Test Files Passed** (`npx tsc --noEmit` also passed with 0 errors) |
 
 ### B. Python AI & OCR Microservice (`ai-service/tests/test_ai_pipeline.py`, Pytest)
 | Test Case | Result | Verified Coverage |
@@ -29,7 +30,7 @@ Executed with live PostgreSQL 17 and live FastAPI AI Service (`http://127.0.0.1:
 
 ### C. Frontend Static Typecheck & Production Build (`frontend/`)
 - `npm run typecheck` (`tsc --noEmit`): **Passed (0 errors)**
-- `npm run build` (`tsc -b && vite build`): **Passed** (`2,982` modules transformed into `dist/`)
+- `npm run build` (`tsc -b && vite build`): **Passed** (`2,983` modules transformed with lazy route code-splitting; entry chunk `450.18 kB`, `0` chunk-size warnings)
 
 ---
 

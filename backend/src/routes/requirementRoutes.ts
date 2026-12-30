@@ -7,6 +7,12 @@ export const requirementRouter = Router();
 
 requirementRouter.use(authenticate);
 
+requirementRouter.get("/matrix", requirementController.getComplianceMatrix);
+requirementRouter.post(
+  "/check-deadlines",
+  requireRole(RoleName.ADMIN, RoleName.DILG_PERSONNEL),
+  requirementController.checkDeadlinesAndNotify
+);
 requirementRouter.get("/", requirementController.listRequirements);
 requirementRouter.post("/", requireRole(RoleName.ADMIN), requirementController.createRequirement);
 requirementRouter.put("/:id", requireRole(RoleName.ADMIN), requirementController.updateRequirement);

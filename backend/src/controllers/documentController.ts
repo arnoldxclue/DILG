@@ -1,7 +1,8 @@
 import crypto from "crypto";
 import fs from "fs";
 import { Request, Response } from "express";
-import { NotificationType, Prisma, ReviewStatus, RoleName, SubmissionStatus } from "@prisma/client";
+import { NotificationType, Prisma, ProcessingStatus, ReviewStatus, RoleName, SubmissionStatus } from "@prisma/client";
+import { z } from "zod";
 import { prisma } from "../config/prisma";
 import { recordAuditLog } from "../services/auditService";
 import { notifyRoles } from "../services/notificationService";
@@ -175,6 +176,12 @@ export async function uploadDocument(req: Request, res: Response): Promise<Respo
     }
   }
 
+  const duplicateMatches = await prisma.document.findMany({
+    where: { fileChecksumSha256: fileMeta.sha256, deletedAt: null },
+    select: { id: true, trackingNumber: true, title: true, lgu: { select: { name: true } } },
+    take: 5
+  });
+
   const savedFile = await savePrivateDocumentFile(lgu.id, fileMeta.extension, req.file.buffer);
 
   try {
@@ -274,7 +281,18 @@ export async function uploadDocument(req: Request, res: Response): Promise<Respo
     });
 
     const { storagePath: _sp, storedFileName: _sn, ...safeDoc } = createdDoc;
-    return sendSuccess(res, safeDoc, "Document uploaded securely", 201);
+    return sendSuccess(
+      res,
+      {
+        ...safeDoc,
+        isDuplicateChecksum: duplicateMatches.length > 0,
+        duplicateMatches
+      },
+      duplicateMatches.length > 0
+        ? "Document uploaded securely (identical file checksum detected on existing record)"
+        : "Document uploaded securely",
+      201
+    );
   } catch (err) {
     await fs.promises.unlink(savedFile.absolutePath).catch(() => undefined);
     throw err;
@@ -548,5 +566,261 @@ export async function getDocumentHistory(req: Request, res: Response): Promise<R
       auditLogs
     },
     "Document history retrieved"
+  );
+}
+
+const fullTextQuerySchema = z.object({
+  q: z.string().trim().min(2, "Search query must be at least 2 characters").max(200),
+  lguId: z.string().uuid().optional(),
+  categoryId: z.string().uuid().optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(20)
+});
+
+interface FullTextRow {
+  id: string;
+  tracking_number: string;
+  title: string;
+  lgu_id: string;
+  lgu_name: string;
+  category_name: string | null;
+  processing_status: string;
+  review_status: string;
+  is_demo: boolean;
+  submitted_at: Date;
+  rank: number;
+  snippet: string | null;
+}
+
+export async function searchDocumentContent(req: Request, res: Response): Promise<Response> {
+  const { q, lguId, categoryId, limit } = fullTextQuerySchema.parse(req.query);
+
+  const lguFilter = lguId ? Prisma.sql`AND d.lgu_id = ${lguId}::uuid` : Prisma.empty;
+  const catFilter = categoryId ? Prisma.sql`AND d.category_id = ${categoryId}::uuid` : Prisma.empty;
+
+  const rows = await prisma.$queryRaw<FullTextRow[]>`
+    SELECT DISTINCT ON (d.id)
+      d.id,
+      d.tracking_number,
+      d.title,
+      d.lgu_id,
+      l.name AS lgu_name,
+      c.name AS category_name,
+      d.processing_status::text,
+      d.review_status::text,
+      d.is_demo,
+      d.submitted_at,
+      ts_rank(
+        to_tsvector('english', COALESCE(d.title, '') || ' ' || COALESCE(d.program_name, '') || ' ' || COALESCE(a.extracted_text, '')),
+        plainto_tsquery('english', ${q})
+      ) AS rank,
+      ts_headline(
+        'english',
+        COALESCE(NULLIF(a.extracted_text, ''), d.title),
+        plainto_tsquery('english', ${q}),
+        'MaxWords=28, MinWords=10, StartSel=<<, StopSel=>>'
+      ) AS snippet
+    FROM documents d
+    JOIN lgus l ON l.id = d.lgu_id
+    LEFT JOIN document_categories c ON c.id = d.category_id
+    LEFT JOIN LATERAL (
+      SELECT extracted_text
+      FROM ai_analyses aa
+      WHERE aa.document_id = d.id
+      ORDER BY aa.version_number DESC
+      LIMIT 1
+    ) a ON TRUE
+    WHERE d.deleted_at IS NULL
+      AND d.is_archived = FALSE
+      ${lguFilter}
+      ${catFilter}
+      AND (
+        to_tsvector('english', COALESCE(d.title, '') || ' ' || COALESCE(d.program_name, '') || ' ' || COALESCE(a.extracted_text, ''))
+        @@ plainto_tsquery('english', ${q})
+        OR d.tracking_number ILIKE ${`%${q}%`}
+      )
+    ORDER BY d.id, rank DESC
+    LIMIT ${limit}
+  `;
+
+  const sorted = [...rows].sort((a, b) => Number(b.rank) - Number(a.rank));
+  return sendSuccess(res, sorted, "Full-text OCR search completed");
+}
+
+export async function uploadDocumentVersion(req: Request, res: Response): Promise<Response> {
+  const { id } = uuidParamSchema.parse(req.params);
+  if (!req.file) {
+    throw badRequest("Revised document file is required (field name: 'file')");
+  }
+
+  const existing = await prisma.document.findFirst({
+    where: { id, deletedAt: null },
+    include: { lgu: { select: { name: true } } }
+  });
+  if (!existing) {
+    throw notFoundError("Document not found");
+  }
+
+  const changeSummary =
+    typeof req.body?.changeSummary === "string" && req.body.changeSummary.trim()
+      ? req.body.changeSummary.trim().slice(0, 250)
+      : "Uploaded revised document file";
+
+  const fileMeta = validateUploadedFile(req.file);
+  const savedFile = await savePrivateDocumentFile(existing.lguId, fileMeta.extension, req.file.buffer);
+
+  try {
+    const updated = await prisma.$transaction(async (tx) => {
+      const nextVersion = existing.currentVersion + 1;
+      const doc = await tx.document.update({
+        where: { id },
+        data: {
+          originalFileName: req.file!.originalname,
+          storedFileName: savedFile.storedFileName,
+          storagePath: savedFile.relativeStoragePath,
+          mimeType: fileMeta.canonicalMimeType,
+          fileExtension: fileMeta.extension,
+          fileSizeBytes: req.file!.size,
+          fileChecksumSha256: fileMeta.sha256,
+          currentVersion: nextVersion,
+          processingStatus: ProcessingStatus.PENDING,
+          reviewStatus: ReviewStatus.FOR_REVIEW,
+          isArchived: false
+        },
+        include: {
+          lgu: { select: { id: true, lguCode: true, name: true, isDemo: true } },
+          category: { select: { id: true, code: true, name: true } }
+        }
+      });
+
+      await tx.documentVersion.create({
+        data: {
+          documentId: doc.id,
+          versionNumber: nextVersion,
+          title: doc.title,
+          categoryId: doc.categoryId,
+          reportingPeriod: doc.reportingPeriod,
+          originalFileName: doc.originalFileName,
+          storagePath: doc.storagePath,
+          mimeType: doc.mimeType,
+          fileSizeBytes: doc.fileSizeBytes,
+          fileChecksumSha256: doc.fileChecksumSha256,
+          changeSummary,
+          changedById: req.user!.id
+        }
+      });
+
+      await recordAuditLog({
+        userId: req.user!.id,
+        action: "DOCUMENT_VERSION_UPLOAD",
+        entityType: "document",
+        entityId: doc.id,
+        details: { trackingNumber: doc.trackingNumber, versionNumber: nextVersion, changeSummary },
+        req,
+        tx
+      });
+
+      await notifyRoles({
+        roles: [RoleName.REVIEWER, RoleName.ADMIN],
+        excludeUserId: req.user!.id,
+        type: NotificationType.DOCUMENT_NEEDS_REVIEW,
+        title: "Document Revision Uploaded",
+        message: `${doc.trackingNumber} updated to v${nextVersion} (${existing.lgu.name}): ${changeSummary}`,
+        entityType: "document",
+        entityId: doc.id,
+        tx
+      });
+
+      return doc;
+    });
+
+    const { storagePath: _sp, storedFileName: _sn, ...safeDoc } = updated;
+    return sendSuccess(res, safeDoc, `Uploaded revision v${updated.currentVersion}`, 201);
+  } catch (err) {
+    await fs.promises.unlink(savedFile.absolutePath).catch(() => undefined);
+    throw err;
+  }
+}
+
+export async function downloadDocumentVersion(req: Request, res: Response): Promise<void> {
+  const { id } = uuidParamSchema.parse(req.params);
+  const versionNumber = Number.parseInt(String(req.params.versionNumber), 10);
+  if (Number.isNaN(versionNumber) || versionNumber < 1) {
+    throw badRequest("Invalid version number");
+  }
+
+  const version = await prisma.documentVersion.findFirst({
+    where: {
+      documentId: id,
+      versionNumber,
+      document: { deletedAt: null }
+    },
+    include: { document: { select: { trackingNumber: true } } }
+  });
+  if (!version) {
+    throw notFoundError("Document version not found");
+  }
+
+  const absolutePath = resolveSafeStoragePath(version.storagePath);
+  if (!fs.existsSync(absolutePath)) {
+    throw notFoundError("Historical version file could not be located in private storage");
+  }
+
+  await recordAuditLog({
+    userId: req.user!.id,
+    action: "DOCUMENT_VERSION_DOWNLOAD",
+    entityType: "document",
+    entityId: id,
+    details: { trackingNumber: version.document.trackingNumber, versionNumber },
+    req
+  });
+
+  const safeHeaderName = `v${versionNumber}-${version.originalFileName.replace(/["\r\n\\]/g, "_")}`;
+  res.setHeader("Content-Type", version.mimeType);
+  res.setHeader("Content-Disposition", `attachment; filename="${safeHeaderName}"`);
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Cache-Control", "private, no-store");
+  fs.createReadStream(absolutePath).pipe(res);
+}
+
+export async function verifyDocumentIntegrity(req: Request, res: Response): Promise<Response> {
+  const { id } = uuidParamSchema.parse(req.params);
+  const doc = await prisma.document.findFirst({
+    where: { id, deletedAt: null }
+  });
+  if (!doc) {
+    throw notFoundError("Document not found");
+  }
+
+  const absolutePath = resolveSafeStoragePath(doc.storagePath);
+  if (!fs.existsSync(absolutePath)) {
+    throw notFoundError("Document file missing from private storage");
+  }
+
+  const fileBuffer = await fs.promises.readFile(absolutePath);
+  const actualSha256 = crypto.createHash("sha256").update(fileBuffer).digest("hex");
+  const verified = actualSha256 === doc.fileChecksumSha256 && fileBuffer.length === doc.fileSizeBytes;
+
+  await recordAuditLog({
+    userId: req.user!.id,
+    action: "DOCUMENT_INTEGRITY_CHECK",
+    entityType: "document",
+    entityId: doc.id,
+    details: { trackingNumber: doc.trackingNumber, verified, expectedSha256: doc.fileChecksumSha256, actualSha256 },
+    req
+  });
+
+  return sendSuccess(
+    res,
+    {
+      documentId: doc.id,
+      trackingNumber: doc.trackingNumber,
+      verified,
+      expectedSha256: doc.fileChecksumSha256,
+      actualSha256,
+      expectedBytes: doc.fileSizeBytes,
+      actualBytes: fileBuffer.length,
+      checkedAt: new Date().toISOString()
+    },
+    verified ? "File integrity verified (SHA-256 matches database record)" : "Integrity mismatch detected!"
   );
 }

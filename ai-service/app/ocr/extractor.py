@@ -1,9 +1,9 @@
 import os
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import pymupdf
@@ -23,6 +23,7 @@ class ExtractionResult:
     extracted_text: str
     ocr_confidence: Optional[float]
     warnings: List[str]
+    page_details: List[Dict[str, Any]] = field(default_factory=list)
 
 
 def configure_tesseract() -> Tuple[bool, Optional[str]]:
@@ -160,10 +161,12 @@ def extract_text_from_file(file_path: Path, mime_type: str) -> ExtractionResult:
                     if row_cells:
                         parts.append(" | ".join(row_cells))
             cleaned = clean_extracted_text("\n".join(parts))
+            wc = len(cleaned.split())
+            page_info = [{"page_number": 1, "method": "PYTHON_DOCX", "word_count": wc, "char_count": len(cleaned), "confidence": 1.0 if wc > 0 else None, "needs_review": len(cleaned) < 15}]
             if len(cleaned) < 15:
                 warnings.append("DOCX document appears empty or contains no readable text.")
-                return ExtractionResult("FAILED", "PYTHON_DOCX", 1, cleaned, None, warnings)
-            return ExtractionResult("SUCCESS", "PYTHON_DOCX", 1, cleaned, 1.0, warnings)
+                return ExtractionResult("FAILED", "PYTHON_DOCX", 1, cleaned, None, warnings, page_info)
+            return ExtractionResult("SUCCESS", "PYTHON_DOCX", 1, cleaned, 1.0, warnings, page_info)
         except Exception as exc:
             raise ValueError(f"Failed to read DOCX file: {exc}") from exc
 
@@ -180,13 +183,15 @@ def extract_text_from_file(file_path: Path, mime_type: str) -> ExtractionResult:
         processed = preprocess_image_for_ocr(bgr)
         raw_text, conf = _run_tesseract_on_array(processed)
         cleaned = clean_extracted_text(raw_text)
+        wc = len(cleaned.split())
+        page_info = [{"page_number": 1, "method": "TESSERACT_OCR", "word_count": wc, "char_count": len(cleaned), "confidence": conf, "needs_review": len(cleaned) < 15 or (conf is not None and conf < 0.65)}]
         if len(cleaned) < 15:
             warnings.append("Image OCR produced minimal or no readable text (possible blank/very low-quality scan).")
-            return ExtractionResult("FAILED", "TESSERACT_OCR", 1, cleaned, conf, warnings)
+            return ExtractionResult("FAILED", "TESSERACT_OCR", 1, cleaned, conf, warnings, page_info)
         if conf is not None and conf < 0.55:
             warnings.append(f"Low OCR confidence ({conf:.0%}); verify extracted text carefully.")
-            return ExtractionResult("PARTIAL", "TESSERACT_OCR", 1, cleaned, conf, warnings)
-        return ExtractionResult("SUCCESS", "TESSERACT_OCR", 1, cleaned, conf, warnings)
+            return ExtractionResult("PARTIAL", "TESSERACT_OCR", 1, cleaned, conf, warnings, page_info)
+        return ExtractionResult("SUCCESS", "TESSERACT_OCR", 1, cleaned, conf, warnings, page_info)
 
     # 3. PDF files (.pdf)
     if ext == ".pdf" or mime_type == "application/pdf":
@@ -204,6 +209,7 @@ def extract_text_from_file(file_path: Path, mime_type: str) -> ExtractionResult:
                 return ExtractionResult("FAILED", "PYMUPDF_TEXT", 0, "", None, warnings)
 
             page_texts: List[str] = []
+            page_details: List[Dict[str, Any]] = []
             ocr_confs: List[float] = []
             used_embedded = False
             used_ocr = False
@@ -214,6 +220,14 @@ def extract_text_from_file(file_path: Path, mime_type: str) -> ExtractionResult:
                 if len(embedded) >= 40:
                     used_embedded = True
                     page_texts.append(f"--- Page {idx + 1} ---\n{embedded}")
+                    page_details.append({
+                        "page_number": idx + 1,
+                        "method": "PYMUPDF_TEXT",
+                        "word_count": len(embedded.split()),
+                        "char_count": len(embedded),
+                        "confidence": 1.0,
+                        "needs_review": False,
+                    })
                     continue
 
                 if not tess_ok:
@@ -221,6 +235,14 @@ def extract_text_from_file(file_path: Path, mime_type: str) -> ExtractionResult:
                     if embedded:
                         used_embedded = True
                         page_texts.append(f"--- Page {idx + 1} ---\n{embedded}")
+                    page_details.append({
+                        "page_number": idx + 1,
+                        "method": "UNAVAILABLE_OCR",
+                        "word_count": len(embedded.split()),
+                        "char_count": len(embedded),
+                        "confidence": None,
+                        "needs_review": True,
+                    })
                     continue
 
                 # Render scanned page at ~300 DPI for OCR
@@ -236,6 +258,14 @@ def extract_text_from_file(file_path: Path, mime_type: str) -> ExtractionResult:
                 combined_page = ocr_clean if len(ocr_clean) >= len(embedded) else embedded
                 if combined_page:
                     page_texts.append(f"--- Page {idx + 1} ---\n{combined_page}")
+                page_details.append({
+                    "page_number": idx + 1,
+                    "method": "TESSERACT_OCR",
+                    "word_count": len(combined_page.split()),
+                    "char_count": len(combined_page),
+                    "confidence": page_conf,
+                    "needs_review": len(combined_page) < 15 or (page_conf is not None and page_conf < 0.65),
+                })
 
             full_text = clean_extracted_text("\n\n".join(page_texts))
             method = (
@@ -250,11 +280,11 @@ def extract_text_from_file(file_path: Path, mime_type: str) -> ExtractionResult:
             )
             if len(full_text) < 15:
                 warnings.append("No readable text could be extracted from PDF pages.")
-                return ExtractionResult("FAILED", method, page_count, full_text, mean_conf, warnings)
+                return ExtractionResult("FAILED", method, page_count, full_text, mean_conf, warnings, page_details)
             if mean_conf is not None and mean_conf < 0.55:
                 warnings.append(f"OCR confidence is low ({mean_conf:.0%}); human text check recommended.")
-                return ExtractionResult("PARTIAL", method, page_count, full_text, mean_conf, warnings)
-            return ExtractionResult("SUCCESS", method, page_count, full_text, mean_conf, warnings)
+                return ExtractionResult("PARTIAL", method, page_count, full_text, mean_conf, warnings, page_details)
+            return ExtractionResult("SUCCESS", method, page_count, full_text, mean_conf, warnings, page_details)
         finally:
             pdf.close()
 

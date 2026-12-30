@@ -21,6 +21,8 @@ const userPublicSelect = {
   positionTitle: true,
   isActive: true,
   isDemo: true,
+  failedLoginAttempts: true,
+  lockedUntil: true,
   lastLoginAt: true,
   createdAt: true,
   updatedAt: true,
@@ -221,4 +223,29 @@ export async function updateUserStatus(req: Request, res: Response): Promise<Res
   });
 
   return sendSuccess(res, updated, `User ${isActive ? "activated" : "deactivated"} successfully`);
+}
+
+export async function unlockUser(req: Request, res: Response): Promise<Response> {
+  const { id } = uuidParamSchema.parse(req.params);
+  const target = await prisma.user.findUnique({ where: { id } });
+  if (!target) {
+    throw notFoundError("User not found");
+  }
+
+  const updated = await prisma.user.update({
+    where: { id },
+    data: { failedLoginAttempts: 0, lockedUntil: null },
+    select: userPublicSelect
+  });
+
+  await recordAuditLog({
+    userId: req.user!.id,
+    action: "USER_UNLOCK",
+    entityType: "user",
+    entityId: id,
+    details: { username: updated.username },
+    req
+  });
+
+  return sendSuccess(res, updated, "User lockout cleared successfully");
 }

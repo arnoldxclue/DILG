@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, CheckSquare, ClipboardList, Plus, Search, Trash2 } from "lucide-react";
+import { AlertCircle, BellRing, CheckSquare, ClipboardList, Grid3X3, Plus, Search, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/hooks/useAuth";
 import { ApiClientError } from "@/services/apiClient";
@@ -22,7 +22,8 @@ export function CompliancePage() {
   const canSubmit = hasRole("ADMIN", "DILG_PERSONNEL");
   const queryClient = useQueryClient();
 
-  const [tab, setTab] = useState<"monitoring" | "requirements">("monitoring");
+  const [tab, setTab] = useState<"monitoring" | "matrix" | "requirements">("monitoring");
+  const [matrixScope, setMatrixScope] = useState<string>("");
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
   const [lguId, setLguId] = useState("");
@@ -64,6 +65,21 @@ export function CompliancePage() {
   const requirementsQuery = useQuery({
     queryKey: ["requirements", "list"],
     queryFn: () => complianceApi.listRequirements({ limit: 100 })
+  });
+
+  const matrixQuery = useQuery({
+    queryKey: ["requirements", "matrix", matrixScope],
+    queryFn: () => complianceApi.getMatrix(matrixScope || undefined),
+    enabled: tab === "matrix"
+  });
+
+  const scanDeadlinesMutation = useMutation({
+    mutationFn: () => complianceApi.checkDeadlines(14),
+    onSuccess: (res) => {
+      toast.success(res.message);
+      void queryClient.invalidateQueries({ queryKey: ["notifications"] });
+    },
+    onError: (err) => toast.error(err instanceof ApiClientError ? err.message : "Deadline scan failed")
   });
 
   const submissionsQuery = useQuery({
@@ -177,6 +193,14 @@ export function CompliancePage() {
             LGU Submission Tracking
           </Button>
           <Button
+            variant={tab === "matrix" ? "default" : "outline"}
+            size="sm"
+            onClick={() => setTab("matrix")}
+          >
+            <Grid3X3 className="h-4 w-4" />
+            Matrix Heatmap
+          </Button>
+          <Button
             variant={tab === "requirements" ? "default" : "outline"}
             size="sm"
             onClick={() => setTab("requirements")}
@@ -185,12 +209,25 @@ export function CompliancePage() {
             Requirements Directory ({requirementsQuery.data?.data.length ?? 0})
           </Button>
         </div>
-        {isAdmin ? (
-          <Button onClick={() => setReqOpen(true)}>
-            <Plus className="h-4 w-4" />
-            Configure Requirement
-          </Button>
-        ) : null}
+        <div className="flex flex-wrap gap-2">
+          {canSubmit ? (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={scanDeadlinesMutation.isPending}
+              onClick={() => scanDeadlinesMutation.mutate()}
+            >
+              <BellRing className="h-4 w-4" />
+              {scanDeadlinesMutation.isPending ? "Scanning..." : "Scan Deadlines"}
+            </Button>
+          ) : null}
+          {isAdmin ? (
+            <Button onClick={() => setReqOpen(true)}>
+              <Plus className="h-4 w-4" />
+              Configure Requirement
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       {tab === "monitoring" ? (
@@ -362,6 +399,82 @@ export function CompliancePage() {
             </CardContent>
           </Card>
         </>
+      ) : tab === "matrix" ? (
+        <Card>
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
+            <div>
+              <CardTitle>LGU × Requirement Compliance Matrix</CardTitle>
+              <CardDescription>
+                Cross-LGU submission status grid with per-LGU completion percentages
+              </CardDescription>
+            </div>
+            <Select
+              className="w-44"
+              value={matrixScope}
+              onChange={(e) => setMatrixScope(e.target.value)}
+            >
+              <option value="">All Records</option>
+              <option value="false">Official Only</option>
+              <option value="true">Demo Only</option>
+            </Select>
+          </CardHeader>
+          <CardContent className="p-0">
+            {matrixQuery.isLoading ? (
+              <TableSkeleton rows={5} cols={5} />
+            ) : !matrixQuery.data?.data.rows.length ? (
+              <div className="p-5">
+                <EmptyState
+                  title="No matrix data available"
+                  description="Ensure active LGUs and configured requirements exist."
+                />
+              </div>
+            ) : (
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>LGU</TableHead>
+                    <TableHead>Rate</TableHead>
+                    {matrixQuery.data.data.requirements.map((reqItem) => (
+                      <TableHead key={reqItem.id} className="text-center">
+                        <span className="font-mono text-[11px]">{reqItem.code}</span>
+                      </TableHead>
+                    ))}
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {matrixQuery.data.data.rows.map((row) => (
+                    <TableRow key={row.lgu.id}>
+                      <TableCell className="text-xs font-medium">
+                        <div className="flex items-center gap-1.5">
+                          <span>{row.lgu.name}</span>
+                          {row.lgu.isDemo ? <DemoBadge /> : null}
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-xs font-bold tabular-nums text-[#0f2a4a]">
+                        {row.summary.completionRate}% ({row.summary.submitted}/{row.summary.assigned})
+                      </TableCell>
+                      {matrixQuery.data!.data.requirements.map((reqItem) => {
+                        const cell = row.cells[reqItem.id];
+                        if (!cell) {
+                          return (
+                            <TableCell key={reqItem.id} className="text-center text-xs text-slate-300">
+                              —
+                            </TableCell>
+                          );
+                        }
+                        return (
+                          <TableCell key={reqItem.id} className="text-center">
+                            <StatusBadge status={cell.status} />
+                          </TableCell>
+                        );
+                      })}
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            )}
+          </CardContent>
+        </Card>
       ) : (
         <Card>
           <CardHeader>

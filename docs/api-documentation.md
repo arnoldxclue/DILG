@@ -62,9 +62,13 @@ Errors return `{ "success": false, "code": "...", "message": "...", "details": [
 | Method | Endpoint | Access | Purpose |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/documents` | Authenticated | Search & filter documents (`lguId`, `categoryId`, `processingStatus`, `reviewStatus`, `dateFrom`, `dateTo`, `includeArchived`, `isDemo`) |
-| `POST` | `/api/documents/upload` | `ADMIN`, `DILG_PERSONNEL` | Multipart upload (`file`, max 25 MB, PDF/DOCX/JPG/PNG magic-byte verified) |
+| `GET` | `/api/documents/search/content` | Authenticated | PostgreSQL full-text OCR search (`?q=...`) with ranked `ts_headline` snippets |
+| `POST` | `/api/documents/upload` | `ADMIN`, `DILG_PERSONNEL` | Multipart upload (`file`, max 25 MB, PDF/DOCX/JPG/PNG magic-byte verified, returns duplicate SHA-256 warning if matched) |
 | `GET` | `/api/documents/:id` | Authenticated | Full document metadata, latest analyses, jobs, reviews |
 | `PUT` | `/api/documents/:id` | `ADMIN`, `DILG_PERSONNEL` | Edit metadata and append `document_versions` snapshot |
+| `POST` | `/api/documents/:id/versions` | `ADMIN`, `DILG_PERSONNEL` | Upload revised physical file version (`vNext`), preserving older versions |
+| `GET` | `/api/documents/:id/versions/:versionNumber/download` | `ADMIN`, `DILG_PERSONNEL`, `REVIEWER` | Download specific historical file version |
+| `GET` | `/api/documents/:id/verify-integrity` | Authenticated | Live SHA-256 disk-vs-DB checksum integrity check (audit logged) |
 | `DELETE` | `/api/documents/:id` | `ADMIN` (delete), `ADMIN`/`DILG_PERSONNEL` (`?mode=archive`) | Archive or soft-delete document |
 | `GET` | `/api/documents/:id/download` | `ADMIN`, `DILG_PERSONNEL`, `REVIEWER` | Protected binary download (`?inline=1` for preview). Blocked (`403`) for `VIEWER` |
 | `GET` | `/api/documents/:id/history` | Authenticated | Combined timeline of versions, AI jobs, analyses, reviews, and audit logs |
@@ -74,6 +78,8 @@ Errors return `{ "success": false, "code": "...", "message": "...", "details": [
 | Method | Endpoint | Access | Purpose |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/ai/health` | Authenticated | Checks FastAPI AI/OCR microservice health |
+| `GET` | `/api/ai/metrics` | Authenticated | Live human-agreement rate, correction pairs, avg OCR confidence, and latency |
+| `POST` | `/api/ai/batch/process` | `ADMIN`, `DILG_PERSONNEL` | Batch processes up to 10 `PENDING`/`FAILED` or selected documents |
 | `POST` | `/api/ai/documents/:id/process` | `ADMIN`, `DILG_PERSONNEL` | Runs OCR, classification, metadata extraction, and grounded summary via FastAPI |
 | `GET` | `/api/ai/documents/:id/analysis` | Authenticated | Retrieves analysis versions and job attempts |
 | `POST` | `/api/ai/documents/:id/retry` | `ADMIN`, `DILG_PERSONNEL` | Re-runs AI analysis linked to prior job |
@@ -81,13 +87,15 @@ Errors return `{ "success": false, "code": "...", "message": "...", "details": [
 
 ### Python AI Microservice Internal Contract (`http://127.0.0.1:8001`)
 - `GET /health` — Reports Tesseract, PyMuPDF, OpenCV, and Transformers availability.
-- `POST /api/v1/analyze` (Header: `X-Internal-Service-Key`) — Accepts `document_id`, `file_path`, `mime_type`, `categories`, `confidence_threshold`; returns `ocr_status`, `extraction_method`, `extracted_text`, `predicted_category_id`, `confidence_score`, `is_low_confidence`, `supporting_evidence`, `structured_summary`, `extracted_metadata`, `model_identifier`, `processing_duration_ms`.
+- `POST /api/v1/analyze` (Header: `X-Internal-Service-Key`) — Accepts `document_id`, `file_path`, `mime_type`, `categories`, `confidence_threshold`; returns `ocr_status`, `extraction_method`, `page_details` (per-page OCR telemetry), `extracted_text`, `predicted_category_id`, `confidence_score`, `is_low_confidence`, `supporting_evidence`, `structured_summary`, `extracted_metadata`, `model_identifier`, `processing_duration_ms`.
 
 ## 7. Compliance Monitoring, Reviews & Reports
 
 | Method | Endpoint | Access | Purpose |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/api/requirements` | Authenticated | List configurable submission requirements and LGU stats |
+| `GET` | `/api/requirements/matrix` | Authenticated | LGU × Requirement status matrix heatmap & completion rates |
+| `POST` | `/api/requirements/check-deadlines` | `ADMIN`, `DILG_PERSONNEL` | Scans upcoming/overdue missing submissions and dispatches idempotent alerts |
 | `POST` | `/api/requirements` | `ADMIN` | Create requirement & assign LGUs |
 | `PUT` | `/api/requirements/:id` | `ADMIN` | Update requirement or add LGU assignments |
 | `DELETE` | `/api/requirements/:id` | `ADMIN` | Soft-archive requirement |
@@ -111,6 +119,7 @@ Errors return `{ "success": false, "code": "...", "message": "...", "details": [
 | `POST` | `/api/users` | `ADMIN` | Create user with Argon2id password |
 | `PUT` | `/api/users/:id` | `ADMIN` | Update user profile, role, or reset password |
 | `PUT` | `/api/users/:id/status` | `ADMIN` | Activate/deactivate account |
+| `POST` | `/api/users/:id/unlock` | `ADMIN` | Clear brute-force failed-login lockout |
 | `GET` | `/api/notifications` | Authenticated | List current user notifications & unread count |
 | `PUT` | `/api/notifications/:id/read` & `/read-all` | Authenticated | Mark notification(s) as read |
 | `GET` | `/api/audit-logs` | `ADMIN` | Read-only security & activity trail (no modification/deletion routes) |

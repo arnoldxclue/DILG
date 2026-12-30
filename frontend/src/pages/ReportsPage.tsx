@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { BarChart3, Download, FileSpreadsheet, Printer } from "lucide-react";
 import { toast } from "sonner";
+import dilgLogo from "@/assets/dilg-logo.png";
 import { ApiClientError } from "@/services/apiClient";
 import { categoryApi, lguApi, reportApi } from "@/services/endpoints";
 import { formatDate } from "@/utils/formatters";
@@ -177,6 +178,33 @@ export function ReportsPage() {
           </div>
         </CardContent>
       </Card>
+
+      {/* Official Government Report Letterhead (Screen & Print) */}
+      <div className="rounded-sm border border-slate-200 bg-white px-5 py-4 shadow-2xs">
+        <div className="flex items-center gap-4">
+          <img
+            src={dilgLogo}
+            alt="Official DILG Seal"
+            className="h-14 w-14 shrink-0 rounded-full border border-slate-200 bg-white p-0.5"
+          />
+          <div className="min-w-0 flex-1">
+            <p className="font-gov-serif text-[11px] uppercase tracking-wider text-slate-600">
+              Republic of the Philippines
+            </p>
+            <p className="text-sm font-bold uppercase text-[#0b223f]">
+              Department of the Interior and Local Government
+            </p>
+            <p className="text-xs font-medium text-slate-600">
+              Iloilo Provincial Office — Official Administrative &amp; Compliance Report
+            </p>
+          </div>
+          <div className="hidden text-right text-[11px] text-slate-500 sm:block">
+            <p className="font-semibold text-[#0b223f]">DILG-AID System</p>
+            <p>Generated {new Date().toLocaleDateString("en-PH")}</p>
+          </div>
+        </div>
+        <div className="gov-tricolor-bar mt-3 w-full" />
+      </div>
 
       {/* Report Content */}
       {reportType === "documents" ? (

@@ -4,14 +4,14 @@ import { cn } from "@/utils/cn";
 export function Card({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
   return (
     <div
-      className={cn("rounded-md border border-slate-200 bg-white shadow-xs", className)}
+      className={cn("rounded-sm border border-slate-200/90 bg-white shadow-xs", className)}
       {...props}
     />
   );
 }
 
 export function CardHeader({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("flex flex-col gap-1 border-b border-slate-100 px-5 py-4", className)} {...props} />;
+  return <div className={cn("flex flex-col gap-1 border-b border-slate-200/70 bg-slate-50/40 px-5 py-3.5", className)} {...props} />;
 }
 
 export function CardTitle({ className, ...props }: React.HTMLAttributes<HTMLHeadingElement>) {

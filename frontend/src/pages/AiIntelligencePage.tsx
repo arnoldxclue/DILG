@@ -2,8 +2,10 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
+  BarChart2,
   CheckCircle2,
   Cpu,
+  Layers,
   Play,
   RefreshCw,
   ShieldAlert,
@@ -35,6 +37,11 @@ export function AiIntelligencePage() {
     queryKey: ["ai", "health"],
     queryFn: () => aiApi.health(),
     refetchInterval: 30000
+  });
+
+  const aiMetricsQuery = useQuery({
+    queryKey: ["ai", "metrics"],
+    queryFn: () => aiApi.metrics()
   });
 
   const docsQuery = useQuery({
@@ -84,7 +91,21 @@ export function AiIntelligencePage() {
     onError: (err) => {
       toast.error(err instanceof ApiClientError ? err.message : "AI processing failed");
       void queryClient.invalidateQueries({ queryKey: ["ai", "analysis", selectedDocId] });
+      void queryClient.invalidateQueries({ queryKey: ["ai", "metrics"] });
       void queryClient.invalidateQueries({ queryKey: ["documents"] });
+    }
+  });
+
+  const batchMutation = useMutation({
+    mutationFn: () => aiApi.batchProcess({ onlyPendingOrFailed: true, limit: 5 }),
+    onSuccess: (res) => {
+      toast.success(res.message);
+      void queryClient.invalidateQueries({ queryKey: ["ai"] });
+      void queryClient.invalidateQueries({ queryKey: ["documents"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+    },
+    onError: (err) => {
+      toast.error(err instanceof ApiClientError ? err.message : "Batch AI processing failed");
     }
   });
 
@@ -123,7 +144,16 @@ export function AiIntelligencePage() {
     supporting_snippets?: string[];
     explanation?: string;
     top_candidates?: Array<{ label: string; score: number }>;
+    page_details?: Array<{
+      page_number: number;
+      method: string;
+      word_count: number;
+      char_count: number;
+      confidence: number | null;
+      needs_review: boolean;
+    }>;
   } | null;
+  const aiMetrics = aiMetricsQuery.data?.data;
 
   return (
     <div className="space-y-6">
@@ -147,12 +177,76 @@ export function AiIntelligencePage() {
             <Badge variant={aiHealth?.reachable ? "success" : "danger"}>
               {aiHealth?.reachable ? "Service Reachable" : "Service Unreachable"}
             </Badge>
+            {canProcess ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={batchMutation.isPending || !aiHealth?.reachable}
+                onClick={() => batchMutation.mutate()}
+              >
+                <Layers className="h-3.5 w-3.5" />
+                {batchMutation.isPending ? "Batch Processing..." : "Batch Process Pending"}
+              </Button>
+            ) : null}
             <Button variant="outline" size="sm" onClick={() => void aiHealthQuery.refetch()}>
               <RefreshCw className="h-3.5 w-3.5" />
             </Button>
           </div>
         </CardContent>
       </Card>
+
+      {/* AI Calibration & Human-Agreement Metrics */}
+      {aiMetrics ? (
+        <Card>
+          <CardHeader className="py-3">
+            <CardTitle className="flex items-center gap-2 text-xs uppercase tracking-wide text-slate-700">
+              <BarChart2 className="h-4 w-4 text-[#0f2a4a]" />
+              AI Calibration & Human-Agreement Telemetry (Live DB)
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="grid grid-cols-2 gap-3 pt-0 text-xs sm:grid-cols-5">
+            <div className="rounded border border-slate-200 bg-slate-50 p-2.5">
+              <span className="text-slate-500">Human Agreement</span>
+              <p className="text-base font-bold text-[#0f2a4a] tabular-nums">
+                {aiMetrics.humanAgreementRate !== null
+                  ? `${Math.round(aiMetrics.humanAgreementRate * 100)}%`
+                  : "Unverified"}
+              </p>
+              <span className="text-[11px] text-slate-400">
+                {aiMetrics.verificationBreakdown.verified}/{aiMetrics.verificationBreakdown.reviewedTotal} verified
+              </span>
+            </div>
+            <div className="rounded border border-slate-200 bg-slate-50 p-2.5">
+              <span className="text-slate-500">Total Analyses</span>
+              <p className="text-base font-bold text-slate-900 tabular-nums">{aiMetrics.totalAnalyses}</p>
+              <span className="text-[11px] text-slate-400">
+                {aiMetrics.verificationBreakdown.suggested} awaiting review
+              </span>
+            </div>
+            <div className="rounded border border-slate-200 bg-slate-50 p-2.5">
+              <span className="text-slate-500">Avg OCR Confidence</span>
+              <p className="text-base font-bold text-slate-900 tabular-nums">
+                {aiMetrics.avgOcrConfidence !== null ? `${Math.round(aiMetrics.avgOcrConfidence * 100)}%` : "—"}
+              </p>
+              <span className="text-[11px] text-slate-400">{aiMetrics.lowConfidenceCount} low-conf alerts</span>
+            </div>
+            <div className="rounded border border-slate-200 bg-slate-50 p-2.5">
+              <span className="text-slate-500">Avg Latency</span>
+              <p className="text-base font-bold text-slate-900 tabular-nums">{aiMetrics.avgDurationMs} ms</p>
+              <span className="text-[11px] text-slate-400">{aiMetrics.completedJobs}/{aiMetrics.totalJobs} jobs ok</span>
+            </div>
+            <div className="rounded border border-slate-200 bg-slate-50 p-2.5">
+              <span className="text-slate-500">Corrections</span>
+              <p className="text-base font-bold text-amber-800 tabular-nums">
+                {aiMetrics.verificationBreakdown.corrected}
+              </p>
+              <span className="truncate block text-[11px] text-slate-500">
+                {aiMetrics.topCorrectionPairs[0]?.transition ?? "No corrections yet"}
+              </span>
+            </div>
+          </CardContent>
+        </Card>
+      ) : null}
 
       {/* Document Selector + Run Actions */}
       <Card>
@@ -419,6 +513,41 @@ export function AiIntelligencePage() {
                         </Badge>
                         {detail.document.isDemo ? <DemoBadge /> : null}
                       </div>
+
+                      {evidence?.page_details?.length ? (
+                        <div className="mt-3 overflow-x-auto rounded border border-slate-200">
+                          <table className="w-full text-left text-[11px]">
+                            <thead className="bg-slate-50 text-slate-600">
+                              <tr>
+                                <th className="px-2.5 py-1.5">Page</th>
+                                <th className="px-2.5 py-1.5">Method</th>
+                                <th className="px-2.5 py-1.5">Words</th>
+                                <th className="px-2.5 py-1.5">Conf</th>
+                                <th className="px-2.5 py-1.5">Check</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {evidence.page_details.map((pg) => (
+                                <tr key={pg.page_number}>
+                                  <td className="px-2.5 py-1.5 font-medium">#{pg.page_number}</td>
+                                  <td className="px-2.5 py-1.5 font-mono">{pg.method}</td>
+                                  <td className="px-2.5 py-1.5 tabular-nums">{pg.word_count}</td>
+                                  <td className="px-2.5 py-1.5 tabular-nums">
+                                    {pg.confidence !== null && pg.confidence !== undefined
+                                      ? `${Math.round(pg.confidence * 100)}%`
+                                      : "—"}
+                                  </td>
+                                  <td className="px-2.5 py-1.5">
+                                    <Badge variant={pg.needs_review ? "warning" : "success"}>
+                                      {pg.needs_review ? "Needs Review" : "Clear"}
+                                    </Badge>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      ) : null}
                     </div>
                   </CardContent>
                 </Card>

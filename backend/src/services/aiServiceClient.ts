@@ -13,6 +13,14 @@ export interface AiAnalyzeResponse {
   ocr_status: string;
   extraction_method: string;
   page_count: number;
+  page_details?: Array<{
+    page_number: number;
+    method: string;
+    word_count: number;
+    char_count: number;
+    confidence: number | null;
+    needs_review: boolean;
+  }>;
   extracted_text: string;
   ocr_confidence: number | null;
   predicted_category_id: string | null;

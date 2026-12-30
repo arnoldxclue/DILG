@@ -1,5 +1,7 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
+import dilgLogo from "@/assets/dilg-logo.png";
 import {
   Bar,
   BarChart,
@@ -119,6 +121,36 @@ export function DashboardPage() {
 
   return (
     <div className="space-y-6">
+      {/* Official Government Executive Banner */}
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-sm border border-slate-200 border-l-4 border-l-[#ce1126] bg-white px-5 py-4 shadow-2xs">
+        <div className="flex items-center gap-4">
+          <img
+            src={dilgLogo}
+            alt="Official DILG Seal"
+            className="h-12 w-12 shrink-0 rounded-full border border-slate-200 bg-white p-0.5"
+          />
+          <div>
+            <p className="font-gov-serif text-[11px] font-semibold uppercase tracking-wider text-[#0f2a4a]">
+              Department of the Interior and Local Government — Iloilo Provincial Office
+            </p>
+            <h2 className="text-base font-bold text-slate-900">
+              Provincial Document Intelligence &amp; LGU Submission Monitoring
+            </h2>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button asChild size="sm" variant="outline">
+            <Link to="/documents">Document Repository</Link>
+          </Button>
+          <Button asChild size="sm" variant="outline">
+            <Link to="/compliance">Compliance Matrix</Link>
+          </Button>
+          <Button asChild size="sm">
+            <Link to="/reports">Generate Reports</Link>
+          </Button>
+        </div>
+      </div>
+
       {/* Filters */}
       <Card>
         <CardContent className="grid grid-cols-1 gap-4 pt-5 sm:grid-cols-2 lg:grid-cols-5">
@@ -191,7 +223,7 @@ export function DashboardPage() {
         {statCards.map((card) => {
           const Icon = card.icon;
           return (
-            <Card key={card.label}>
+            <Card key={card.label} className="border-t-2 border-t-[#0f2a4a]">
               <CardContent className="p-4">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-medium text-slate-500">{card.label}</span>

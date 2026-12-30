@@ -6,6 +6,7 @@ from app.schemas.analysis import (
     AnalyzeRequest,
     AnalyzeResponse,
     ExtractedMetadata,
+    PageTelemetry,
     StructuredSummary,
     SupportingEvidence,
 )
@@ -27,6 +28,7 @@ def run_document_analysis(req: AnalyzeRequest) -> AnalyzeResponse:
             ocr_status="FAILED",
             extraction_method=extraction.extraction_method,
             page_count=extraction.page_count,
+            page_details=[PageTelemetry(**p) for p in extraction.page_details],
             extracted_text=extraction.extracted_text,
             ocr_confidence=extraction.ocr_confidence,
             predicted_category_id=None,
@@ -88,6 +90,7 @@ def run_document_analysis(req: AnalyzeRequest) -> AnalyzeResponse:
         ocr_status=extraction.ocr_status,
         extraction_method=extraction.extraction_method,
         page_count=extraction.page_count,
+        page_details=[PageTelemetry(**p) for p in extraction.page_details],
         extracted_text=extraction.extracted_text,
         ocr_confidence=extraction.ocr_confidence,
         predicted_category_id=pred_cat_id,

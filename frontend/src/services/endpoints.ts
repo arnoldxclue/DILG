@@ -173,7 +173,46 @@ export const documentApi = {
       }>
     >(`/documents/${id}/history`),
   downloadFile: (id: string, inline = false) =>
-    apiFetchBlob(`/documents/${id}/download${inline ? "?inline=1" : ""}`)
+    apiFetchBlob(`/documents/${id}/download${inline ? "?inline=1" : ""}`),
+  searchContent: (params: Record<string, string | number | undefined>) =>
+    apiFetch<
+      ApiSuccessResponse<
+        Array<{
+          id: string;
+          tracking_number: string;
+          title: string;
+          lgu_id: string;
+          lgu_name: string;
+          category_name: string | null;
+          processing_status: string;
+          review_status: string;
+          is_demo: boolean;
+          submitted_at: string;
+          rank: number;
+          snippet: string | null;
+        }>
+      >
+    >(`/documents/search/content${buildQueryString(params)}`),
+  uploadVersion: (id: string, formData: FormData) =>
+    apiFetch<ApiSuccessResponse<DocumentRecord>>(`/documents/${id}/versions`, {
+      method: "POST",
+      body: formData
+    }),
+  downloadVersion: (id: string, versionNumber: number) =>
+    apiFetchBlob(`/documents/${id}/versions/${versionNumber}/download`),
+  verifyIntegrity: (id: string) =>
+    apiFetch<
+      ApiSuccessResponse<{
+        documentId: string;
+        trackingNumber: string;
+        verified: boolean;
+        expectedSha256: string;
+        actualSha256: string;
+        expectedBytes: number;
+        actualBytes: number;
+        checkedAt: string;
+      }>
+    >(`/documents/${id}/verify-integrity`)
 };
 
 export const notificationApi = {
@@ -203,6 +242,10 @@ export const userApi = {
     apiFetch<ApiSuccessResponse<UserProfile>>(`/users/${id}/status`, {
       method: "PUT",
       body: JSON.stringify({ isActive })
+    }),
+  unlock: (id: string) =>
+    apiFetch<ApiSuccessResponse<UserProfile>>(`/users/${id}/unlock`, {
+      method: "POST"
     })
 };
 
@@ -284,7 +327,48 @@ export const aiApi = {
     apiFetch<ApiSuccessResponse<AiAnalysisSummary>>(`/ai/analyses/${analysisId}/verify`, {
       method: "PUT",
       body: JSON.stringify(payload)
-    })
+    }),
+  batchProcess: (payload?: { documentIds?: string[]; onlyPendingOrFailed?: boolean; limit?: number }) =>
+    apiFetch<
+      ApiSuccessResponse<{
+        processedCount: number;
+        succeededCount: number;
+        failedCount: number;
+        results: Array<{
+          documentId: string;
+          status: string;
+          predictedCategory?: string | null;
+          confidenceScore?: number | null;
+          error?: string;
+        }>;
+      }>
+    >("/ai/batch/process", {
+      method: "POST",
+      body: JSON.stringify(payload ?? {})
+    }),
+  metrics: () =>
+    apiFetch<
+      ApiSuccessResponse<{
+        totalAnalyses: number;
+        totalJobs: number;
+        completedJobs: number;
+        failedJobs: number;
+        verificationBreakdown: {
+          suggested: number;
+          verified: number;
+          corrected: number;
+          rejected: number;
+          reviewedTotal: number;
+        };
+        humanAgreementRate: number | null;
+        lowConfidenceCount: number;
+        avgConfidenceScore: number | null;
+        avgOcrConfidence: number | null;
+        avgDurationMs: number;
+        extractionMethodBreakdown: Array<{ method: string; count: number }>;
+        topCorrectionPairs: Array<{ transition: string; count: number }>;
+      }>
+    >("/ai/metrics")
 };
 
 export const complianceApi = {
@@ -356,6 +440,49 @@ export const complianceApi = {
     apiFetch<ApiSuccessResponse<unknown>>("/submissions", {
       method: "POST",
       body: JSON.stringify(payload)
+    }),
+  getMatrix: (isDemo?: string) =>
+    apiFetch<
+      ApiSuccessResponse<{
+        requirements: Array<{
+          id: string;
+          code: string;
+          title: string;
+          dueDate: string;
+          isDemo: boolean;
+        }>;
+        rows: Array<{
+          lgu: { id: string; lguCode: string; name: string; isDemo: boolean };
+          summary: {
+            assigned: number;
+            submitted: number;
+            accepted: number;
+            missing: number;
+            completionRate: number;
+          };
+          cells: Record<
+            string,
+            {
+              assignmentId: string;
+              status: SubmissionStatus;
+              effectiveDueDate: string;
+              isOverdue: boolean;
+              hasDocument: boolean;
+            } | null
+          >;
+        }>;
+      }>
+    >(`/requirements/matrix${buildQueryString({ isDemo })}`),
+  checkDeadlines: (daysAhead = 7) =>
+    apiFetch<
+      ApiSuccessResponse<{
+        daysAhead: number;
+        pendingAssignmentsMatched: number;
+        requirementsAlerted: number;
+      }>
+    >("/requirements/check-deadlines", {
+      method: "POST",
+      body: JSON.stringify({ daysAhead })
     })
 };
 

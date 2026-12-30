@@ -18,6 +18,7 @@ export const documentRouter = Router();
 documentRouter.use(authenticate);
 
 documentRouter.get("/", documentController.listDocuments);
+documentRouter.get("/search/content", documentController.searchDocumentContent);
 documentRouter.post(
   "/upload",
   requireRole(RoleName.ADMIN, RoleName.DILG_PERSONNEL),
@@ -25,6 +26,18 @@ documentRouter.post(
   documentController.uploadDocument
 );
 documentRouter.get("/:id", documentController.getDocumentById);
+documentRouter.get("/:id/verify-integrity", documentController.verifyDocumentIntegrity);
+documentRouter.post(
+  "/:id/versions",
+  requireRole(RoleName.ADMIN, RoleName.DILG_PERSONNEL),
+  uploadMiddleware.single("file"),
+  documentController.uploadDocumentVersion
+);
+documentRouter.get(
+  "/:id/versions/:versionNumber/download",
+  requireRole(RoleName.ADMIN, RoleName.DILG_PERSONNEL, RoleName.REVIEWER),
+  documentController.downloadDocumentVersion
+);
 documentRouter.put(
   "/:id",
   requireRole(RoleName.ADMIN, RoleName.DILG_PERSONNEL),

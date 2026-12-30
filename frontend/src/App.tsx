@@ -1,22 +1,35 @@
-import React from "react";
+import React, { Suspense, lazy } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "sonner";
 import { AuthProvider, useAuth } from "@/hooks/useAuth";
 import { AppLayout } from "@/layouts/AppLayout";
 import { RoleName } from "@/types/api";
-import { AuditLogsPage } from "@/pages/AuditLogsPage";
-import { DashboardPage } from "@/pages/DashboardPage";
-import { DocumentsPage } from "@/pages/DocumentsPage";
-import { LgusPage } from "@/pages/LgusPage";
 import { LoginPage } from "@/pages/LoginPage";
-import { NotificationsPage } from "@/pages/NotificationsPage";
-import { AiIntelligencePage } from "@/pages/AiIntelligencePage";
-import { CompliancePage } from "@/pages/CompliancePage";
-import { ReportsPage } from "@/pages/ReportsPage";
-import { ReviewsPage } from "@/pages/ReviewsPage";
-import { SettingsPage } from "@/pages/SettingsPage";
-import { UsersPage } from "@/pages/UsersPage";
+
+const DashboardPage = lazy(() => import("@/pages/DashboardPage").then((m) => ({ default: m.DashboardPage })));
+const LgusPage = lazy(() => import("@/pages/LgusPage").then((m) => ({ default: m.LgusPage })));
+const DocumentsPage = lazy(() => import("@/pages/DocumentsPage").then((m) => ({ default: m.DocumentsPage })));
+const AiIntelligencePage = lazy(() =>
+  import("@/pages/AiIntelligencePage").then((m) => ({ default: m.AiIntelligencePage }))
+);
+const CompliancePage = lazy(() => import("@/pages/CompliancePage").then((m) => ({ default: m.CompliancePage })));
+const ReviewsPage = lazy(() => import("@/pages/ReviewsPage").then((m) => ({ default: m.ReviewsPage })));
+const ReportsPage = lazy(() => import("@/pages/ReportsPage").then((m) => ({ default: m.ReportsPage })));
+const NotificationsPage = lazy(() =>
+  import("@/pages/NotificationsPage").then((m) => ({ default: m.NotificationsPage }))
+);
+const UsersPage = lazy(() => import("@/pages/UsersPage").then((m) => ({ default: m.UsersPage })));
+const AuditLogsPage = lazy(() => import("@/pages/AuditLogsPage").then((m) => ({ default: m.AuditLogsPage })));
+const SettingsPage = lazy(() => import("@/pages/SettingsPage").then((m) => ({ default: m.SettingsPage })));
+
+function PageLoader() {
+  return (
+    <div className="flex min-h-[240px] items-center justify-center text-xs text-slate-500">
+      Loading workspace module...
+    </div>
+  );
+}
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -60,7 +73,8 @@ export function App() {
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
         <BrowserRouter>
-          <Routes>
+          <Suspense fallback={<PageLoader />}>
+            <Routes>
             <Route path="/login" element={<LoginPage />} />
             <Route
               path="/"
@@ -98,6 +112,7 @@ export function App() {
             </Route>
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
+          </Suspense>
         </BrowserRouter>
         <Toaster position="top-right" richColors closeButton />
       </AuthProvider>

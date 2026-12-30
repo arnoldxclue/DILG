@@ -12,9 +12,26 @@
 @layer base {
   body {
     font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
-    background-color: #f8fafc;
+    background-color: #f4f6f9;
     color: #0f172a;
   }
+}
+
+.font-gov-serif {
+  font-family: Georgia, "Times New Roman", Times, serif;
+}
+
+.gov-tricolor-bar {
+  height: 3px;
+  background: linear-gradient(
+    90deg,
+    #0038a8 0%,
+    #0038a8 56%,
+    #ce1126 56%,
+    #ce1126 80%,
+    #fcd116 80%,
+    #fcd116 100%
+  );
 }
 
 .tabular-nums {
